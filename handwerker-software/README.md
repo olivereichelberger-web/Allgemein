@@ -2,6 +2,8 @@
 
 Handwerker-Software für Windows. Läuft lokal im Büro, ohne Abo und ohne Cloud.
 
+Das ausführliche Handbuch mit Screenshots liegt unter `docs/Werkbank-Handbuch.pdf`.
+
 ## Funktionen
 
 Büro
