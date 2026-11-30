@@ -1,7 +1,7 @@
 {
   "name": "werkbank",
   "productName": "Werkbank",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Handwerker-Software für Windows: Kunden, Projekte, Angebote, Rechnungen, Zeiterfassung, Termine",
   "main": "main.js",
   "author": "Eichelberger Consulting",
@@ -10,18 +10,38 @@
   "scripts": {
     "start": "electron .",
     "build:win": "electron-builder --win nsis portable",
-    "pack:win": "electron-packager . Werkbank --platform=win32 --arch=x64 --out=dist --overwrite"
+    "pack:win": "electron-packager . Werkbank --platform=win32 --arch=x64 --out=dist --overwrite --ignore=^/dist --ignore=^/test",
+    "test": "node --test test/*.test.js"
   },
   "devDependencies": {
+    "@electron/packager": "18.3.6",
     "electron": "33.2.1",
-    "electron-builder": "25.1.8",
-    "@electron/packager": "18.3.6"
+    "electron-builder": "25.1.8"
   },
   "build": {
     "appId": "de.werkbank.app",
     "productName": "Werkbank",
-    "files": ["main.js", "preload.js", "src/**/*"],
-    "win": { "target": ["nsis", "portable"] },
-    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true, "language": "1031" }
+    "files": [
+      "main.js",
+      "preload.js",
+      "lib/**/*",
+      "assets/**/*",
+      "src/**/*"
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "language": "1031"
+    }
+  },
+  "dependencies": {
+    "pdf-lib": "^1.17.1",
+    "qrcode": "^1.5.4"
   }
 }

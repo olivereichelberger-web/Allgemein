@@ -9,16 +9,10 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const clone = o => JSON.parse(JSON.stringify(o));
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const nl2br = s => esc(s).replace(/\n/g, '<br>');
-const round2 = n => Math.round((Number(n) || 0) * 100) / 100;
-const num = v => {
-  if (typeof v === 'number') return v;
-  const s = String(v ?? '').trim().replace(/\./g, '').replace(',', '.');
-  const n = parseFloat(s);
-  return isNaN(n) ? 0 : n;
-};
 const eurFmt = new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' });
 const numFmt = new Intl.NumberFormat('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const qtyFmt = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 3 });
+const qtyIn = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 3, useGrouping: false });
 const eur = n => eurFmt.format(round2(n));
 const fmtNum = n => numFmt.format(round2(n));
 const todayIso = () => isoDate(new Date());
@@ -94,9 +88,42 @@ const DEFAULT_DB = () => ({
 
 let db;
 let saveTimer;
+let saveSeq = 0;
+let saving = false;
+let pendingRender = false;
+
+/* Speichern: der Hauptprozess führt den Stand mit der Datei zusammen (Mehrplatzbetrieb) */
 function persist() {
+  saveSeq++;
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => window.api.save(db).catch(e => alert('Speichern fehlgeschlagen: ' + e.message)), 150);
+  saveTimer = setTimeout(flush, 150);
+}
+async function flush() {
+  if (saving) { clearTimeout(saveTimer); saveTimer = setTimeout(flush, 120); return; }
+  saving = true;
+  const seq = saveSeq;
+  try {
+    const merged = await window.api.save(db);
+    if (seq === saveSeq && merged) applyRemote(merged);
+  } catch (e) {
+    alert('Speichern fehlgeschlagen: ' + e.message);
+  } finally {
+    saving = false;
+  }
+}
+/* Änderungen von anderen PCs oder der mobilen App übernehmen */
+function applyRemote(data) {
+  const before = JSON.stringify(db);
+  db = mergeDefaults(mergeDb(db, data));
+  if (JSON.stringify(db) === before) return;
+  refreshView();
+}
+function refreshView() {
+  const active = document.activeElement;
+  if ($('.modal-bg') || (active && active.id === 'search') || state.view === 'einstellungen') { pendingRender = true; return; }
+  const top = $('#view').scrollTop;
+  render();
+  $('#view').scrollTop = top;
 }
 function mergeDefaults(data) {
   const d = DEFAULT_DB();
@@ -104,26 +131,37 @@ function mergeDefaults(data) {
   out.settings = Object.assign({}, d.settings, data.settings || {});
   out.settings.nummern = Object.assign({}, d.settings.nummern, out.settings.nummern || {});
   out.settings.texte = Object.assign({}, d.settings.texte, out.settings.texte || {});
-  for (const k of ['kunden', 'projekte', 'artikel', 'belege', 'zeiten', 'termine']) if (!Array.isArray(out[k])) out[k] = [];
+  out.settings.datev = Object.assign({}, DATEV_DEFAULT, out.settings.datev || {});
+  out.settings.mobil = Object.assign({ aktiv: false, port: 8765, pins: {} }, out.settings.mobil || {});
+  for (const k of SAMMLUNGEN) if (!Array.isArray(out[k])) out[k] = [];
+  if (!out.geloescht) out.geloescht = {};
   return out;
 }
 const byId = (col, id) => db[col].find(x => x.id === id);
 function upsert(col, obj) {
+  obj._ts = Date.now();
   const i = db[col].findIndex(x => x.id === obj.id);
   if (i >= 0) db[col][i] = obj; else db[col].push(obj);
   persist();
 }
+function touch(obj) { obj._ts = Date.now(); }
+function touchSettings() { db.settings._ts = Date.now(); persist(); }
 function remove(col, id) {
   db[col] = db[col].filter(x => x.id !== id);
+  db.geloescht[id] = Date.now();
   persist();
 }
 function nextNumber(kind, dateIso) {
   const n = db.settings.nummern[kind];
   const year = (dateIso || todayIso()).slice(0, 4);
-  const nr = n.prefix.replace('{JJJJ}', year) + String(n.next).padStart(n.stellen || 0, '0');
-  n.next++;
-  persist();
-  return nr;
+  const r = window.api.nextNumber(kind, year, n.next);
+  if (!r || r.fehler) {
+    const msg = r?.fehler || 'Nummernvergabe fehlgeschlagen.';
+    alert(msg);
+    throw new Error(msg);
+  }
+  n.next = r.next;
+  return r.nummer;
 }
 
 /* Namen und Anzeige */
@@ -148,26 +186,6 @@ function kundeAdresse(k) {
 /* =========================================================
    Belegberechnung
    ========================================================= */
-function calc(b) {
-  let netto = 0;
-  let lohnNetto = 0;
-  const steuer = {};
-  for (const p of b.positionen) {
-    if (p.art === 'Text') continue;
-    const sum = round2(num(p.menge) * num(p.preis));
-    netto += sum;
-    const rate = b.kleinunternehmer ? 0 : num(p.mwst);
-    steuer[rate] = (steuer[rate] || 0) + sum;
-    if (p.art === 'Lohn') lohnNetto += sum * (1 + rate / 100);
-  }
-  const steuern = Object.entries(steuer)
-    .filter(([rate]) => Number(rate) > 0)
-    .map(([rate, basis]) => ({ rate: Number(rate), basis: round2(basis), betrag: round2(basis * Number(rate) / 100) }))
-    .sort((a, b) => b.rate - a.rate);
-  const mwst = steuern.reduce((s, x) => s + x.betrag, 0);
-  return { netto: round2(netto), steuern, mwst: round2(mwst), brutto: round2(netto + mwst), lohnBrutto: round2(lohnNetto) };
-}
-
 function belegStatus(b) {
   if (b.typ === 'rechnung' && b.status === 'Offen' && b.faellig && b.faellig < todayIso()) return 'Überfällig';
   if (b.typ === 'angebot' && b.status === 'Versendet' && b.gueltigBis && b.gueltigBis < todayIso()) return 'Abgelaufen';
@@ -197,7 +215,10 @@ function modal({ title, body, foot = '', wide = false }) {
       ${foot ? `<div class="modal-foot">${foot}</div>` : ''}
     </div>`;
   root.appendChild(bg);
-  const close = () => bg.remove();
+  const close = () => {
+    bg.remove();
+    if (pendingRender && !$('.modal-bg')) { pendingRender = false; render(); }
+  };
   $('[data-close]', bg).addEventListener('click', close);
   bg.addEventListener('mousedown', e => { if (e.target === bg) bg._down = true; });
   bg.addEventListener('mouseup', e => { if (e.target === bg && bg._down) close(); bg._down = false; });
@@ -294,6 +315,7 @@ function render() {
   $('#view-actions').innerHTML = '';
   $$('#nav a').forEach(a => a.classList.toggle('active', a.dataset.view === state.view));
   $('#brand-firma').textContent = db.settings.firma || 'Handwerker-Software';
+  pendingRender = false;
   v.render();
 }
 function actions(btns) {
@@ -373,6 +395,9 @@ function renderDashboard() {
             <span class="muted" style="text-align:right">${esc(t.mitarbeiter || '')}<br>${esc(projektById(t.projektId)?.titel || '')}</span>
           </div>`).join('') : '<div class="muted">Keine Termine geplant.</div>'}
       </div>
+      ${db.stempel.length ? `<div class="card"><h3>Gerade auf der Baustelle</h3>${db.stempel.map(st => `
+          <div class="list-row"><span><b>${esc(st.mitarbeiter)}</b><br><span class="muted">${esc(projektById(st.projektId)?.titel || 'ohne Projekt')}</span></span>
+          <span class="muted">seit ${new Date(st.start).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} Uhr</span></div>`).join('')}</div>` : ''}
       <div class="card"><h3>Aktive Projekte</h3>
         ${aktiv.length ? aktiv.map(p => `
           <div class="list-row click" data-projekt="${p.id}" style="cursor:pointer">
@@ -409,8 +434,11 @@ const KUNDE_FIELDS = [
   { key: 'telefon', label: 'Telefon', span: 2 },
   { key: 'mobil', label: 'Mobil', span: 2 },
   { key: 'email', label: 'E-Mail', type: 'email', span: 2 },
-  { key: 'ustid', label: 'USt-IdNr.', span: 3 },
-  { key: 'zahlungsziel', label: 'Zahlungsziel (Tage, leer = Standard)', type: 'number', span: 3 },
+  { key: 'ustid', label: 'USt-IdNr.', span: 2 },
+  { key: 'zahlungsziel', label: 'Zahlungsziel (Tage, leer = Standard)', type: 'number', span: 2 },
+  { key: 'land', label: 'Land (ISO, leer = DE)', span: 2, placeholder: 'DE' },
+  { key: 'leitwegId', label: 'Leitweg-ID (nur öffentliche Auftraggeber)', span: 3 },
+  { key: 'debitor', label: 'Debitorennummer DATEV (leer = automatisch)', span: 3 },
   { key: 'notizen', label: 'Notizen', type: 'textarea', span: 6 }
 ];
 function editKunde(k, after) {
@@ -591,13 +619,14 @@ function openProjekt(id) {
   const zeiten = db.zeiten.filter(z => z.projektId === id).sort((a, b) => b.datum.localeCompare(a.datum));
   const offeneZeiten = zeiten.filter(z => !z.rechnungId);
   const termine = db.termine.filter(t => t.projektId === id).sort((a, b) => a.datum.localeCompare(b.datum));
+  const fotos = db.fotos.filter(f => f.projektId === id).sort((a, b) => (b.datum || '').localeCompare(a.datum || ''));
   const stdSum = zeiten.reduce((s, z) => s + z.stunden, 0);
   const stdOffen = offeneZeiten.reduce((s, z) => s + z.stunden, 0);
   const body = `
     <div class="grid two" style="margin-bottom:16px">
       <div>
         <div class="muted">Kunde</div><b>${esc(kundeName(k))}</b><br>${kundeAdresse(k).slice(1).map(esc).join('<br>')}
-        <br>${esc(k?.telefon || k?.mobil || '')} ${k?.email ? '· ' + esc(k.email) : ''}
+        <br>${[k?.telefon || k?.mobil, k?.email].filter(Boolean).map(esc).join(' · ')}
       </div>
       <div>
         <div class="muted">Status</div>${badge(p.status)}
@@ -614,10 +643,12 @@ function openProjekt(id) {
     ${zeiten.length ? `<div class="table-wrap"><table><thead><tr><th>Datum</th><th>Mitarbeiter</th><th>Tätigkeit</th><th class="num">Stunden</th><th>Status</th></tr></thead><tbody>
       ${zeiten.slice(0, 30).map(z => `<tr class="click" data-zeit="${z.id}"><td>${fmtDate(z.datum)}</td><td>${esc(z.mitarbeiter)}</td><td>${esc(z.taetigkeit)}</td><td class="num">${qtyFmt.format(z.stunden)}</td><td>${z.rechnungId ? badge('Abgerechnet') : badge('Offen')}</td></tr>`).join('')}
     </tbody></table></div>` : '<div class="muted">Noch keine Zeiten erfasst.</div>'}
+    <div class="section-title">Fotos (${fotos.length})</div>
+    <div class="fotos" id="fotos">${fotos.length ? fotos.map(f => `<figure data-foto="${f.id}"><div class="ph"></div><figcaption>${fmtDate(f.datum)} ${esc(f.mitarbeiter || '')}${f.notiz ? '<br>' + esc(f.notiz) : ''}</figcaption></figure>`).join('') : '<div class="muted">Noch keine Fotos. Fotos kommen über die mobile App oder über "Fotos hinzufügen".</div>'}</div>
     <div class="section-title">Termine</div>
     ${termine.length ? termine.map(t => `<div class="list-row click" data-termin="${t.id}" style="cursor:pointer"><span>${fmtDate(t.datum)} ${esc(t.von)} · ${esc(t.titel)}</span><span class="muted">${esc(t.mitarbeiter || '')}</span></div>`).join('') : '<div class="muted">Keine Termine.</div>'}
   `;
-  const foot = `<div><button data-a="edit">Projekt bearbeiten</button></div>
+  const foot = `<div><button data-a="edit">Projekt bearbeiten</button> <button data-a="fotos">Fotos hinzufügen</button></div>
     <div class="right">
       <button data-a="termin">Termin</button>
       <button data-a="zeit">Zeit erfassen</button>
@@ -633,6 +664,25 @@ function openProjekt(id) {
   on('angebot', () => { m.close(); openBeleg(null, { typ: 'angebot', projektId: id, kundeId: p.kundeId, betreff: p.titel }); });
   on('rechnung', () => { m.close(); openBeleg(null, { typ: 'rechnung', projektId: id, kundeId: p.kundeId, betreff: p.titel }); });
   on('abrechnen', () => { m.close(); zeitenAbrechnen(id); });
+  on('fotos', async () => {
+    const neu = await window.api.fotosAdd(id);
+    if (!neu.length) return;
+    neu.forEach(f => upsert('fotos', { ...f, datum: todayIso(), mitarbeiter: 'Büro', notiz: '' }));
+    m.close(); openProjekt(id);
+  });
+  if (fotos.length) window.api.fotosGet(fotos).then(list => {
+    for (const { id: fid, src } of list) {
+      const fig = $(`[data-foto="${fid}"]`, m.el);
+      if (!fig) continue;
+      fig.querySelector('.ph').outerHTML = src ? `<img src="${src}" alt="">` : '<div class="ph">Datei fehlt</div>';
+      const f = fotos.find(x => x.id === fid);
+      fig.addEventListener('click', () => window.api.fotoOpen(f));
+      fig.addEventListener('contextmenu', e => {
+        e.preventDefault();
+        if (confirm('Foto löschen?')) { window.api.fotoDelete(f); remove('fotos', f.id); m.close(); openProjekt(id); }
+      });
+    }
+  });
   $$('[data-beleg]', m.el).forEach(e => e.addEventListener('click', () => { m.close(); openBeleg(e.dataset.beleg); }));
   $$('[data-zeit]', m.el).forEach(e => e.addEventListener('click', () => { m.close(); editZeit(byId('zeiten', e.dataset.zeit), {}, () => openProjekt(id)); }));
   $$('[data-termin]', m.el).forEach(e => e.addEventListener('click', () => { m.close(); editTermin(byId('termine', e.dataset.termin), {}, () => openProjekt(id)); }));
@@ -701,13 +751,6 @@ function isoWeek(iso) {
 /* =========================================================
    Zeiterfassung
    ========================================================= */
-function stundenAus(von, bis, pause) {
-  if (!von || !bis) return 0;
-  const m = s => { const [h, mi] = s.split(':').map(Number); return h * 60 + mi; };
-  let diff = m(bis) - m(von);
-  if (diff < 0) diff += 24 * 60;
-  return round2(Math.max(0, diff - num(pause)) / 60);
-}
 function editZeit(z, preset = {}, after) {
   const isNew = !z;
   const value = z ? clone(z) : { id: uid(), datum: todayIso(), von: '07:00', bis: '16:00', pause: 30, mitarbeiter: mitarbeiterOptions()[0], ...preset };
@@ -770,7 +813,7 @@ function renderZeiten() {
         <td>${WOCHENTAGE[(new Date(z.datum + 'T12:00').getDay() + 6) % 7]} ${fmtDate(z.datum)}</td><td>${esc(z.mitarbeiter)}</td>
         <td>${esc(projektById(z.projektId)?.titel || '')}</td><td>${esc(z.von)} bis ${esc(z.bis)}</td>
         <td class="num">${z.pause ? z.pause + ' min' : ''}</td><td class="num">${qtyFmt.format(z.stunden)}</td>
-        <td>${esc(z.taetigkeit)}</td><td>${z.rechnungId ? badge('Abgerechnet') : badge('Offen')}</td></tr>`).join('')}
+        <td>${esc(z.taetigkeit)}${z.quelle === 'mobil' ? ' <span class="badge info">mobil</span>' : ''}</td><td>${z.rechnungId ? badge('Abgerechnet') : badge('Offen')}</td></tr>`).join('')}
       </tbody></table></div>` : `<div class="card empty">Keine Zeiten im gewählten Zeitraum.</div>`}`;
   $('#f-monat').addEventListener('change', e => { state.zeitMonat = e.target.value || todayIso().slice(0, 7); renderZeiten(); });
   $('#f-ma').addEventListener('change', e => { state.filter.zeitMa = e.target.value; renderZeiten(); });
@@ -832,7 +875,7 @@ function renderBelege(typ) {
   const key = typ;
   const st = state.filter[key] || '';
   actions([
-    ...(isA ? [] : [{ label: 'Rechnungsausgangsbuch (CSV)', onClick: exportRechnungenCsv }]),
+    ...(isA ? [] : [{ label: 'DATEV-Export', onClick: datevDialog }, { label: 'Rechnungsausgangsbuch (CSV)', onClick: exportRechnungenCsv }]),
     { label: isA ? 'Neues Angebot' : 'Neue Rechnung', primary: true, onClick: () => openBeleg(null, { typ }) }
   ]);
   const q = state.search[key] || '';
@@ -870,6 +913,36 @@ async function exportRechnungenCsv() {
   });
   const p = await window.api.saveText(csv(rows), `rechnungsausgangsbuch-${todayIso()}.csv`, 'csv');
   if (p) toast('Export gespeichert');
+}
+
+function datevDialog() {
+  const heute = todayIso();
+  const vorMonat = addDays(heute.slice(0, 8) + '01', -1);
+  const value = { von: vorMonat.slice(0, 8) + '01', bis: vorMonat, zahlungen: true };
+  const m = openForm({
+    title: 'DATEV-Export (Buchungsstapel)',
+    fields: [
+      { key: 'von', label: 'Von', type: 'date', span: 3 },
+      { key: 'bis', label: 'Bis', type: 'date', span: 3 },
+      { key: 'zahlungen', label: 'Zahlungseingänge mitbuchen (Bank an Debitor)', type: 'checkbox' }
+    ],
+    value,
+    onSave: obj => {
+      if (!obj.von || !obj.bis || obj.von > obj.bis) { alert('Bitte einen gültigen Zeitraum wählen.'); return false; }
+      if (obj.von.slice(0, 4) !== obj.bis.slice(0, 4)) { alert('DATEV erwartet einen Zeitraum innerhalb eines Jahres.'); return false; }
+      const { text, anzahl } = datevExport(db, obj.von, obj.bis, obj.zahlungen);
+      if (!anzahl) { alert('Im gewählten Zeitraum gibt es keine Buchungen.'); return false; }
+      window.api.saveText(text, `EXTF_Buchungsstapel_${obj.von}_${obj.bis}.csv`, 'csv', 'cp1252')
+        .then(p => { if (p) toast(`${anzahl} Buchungen exportiert`); });
+    }
+  });
+  $('[data-save]', m.el).textContent = 'Exportieren';
+  const info = document.createElement('div');
+  info.className = 'f-6 muted';
+  info.style.fontSize = '12px';
+  const d = db.settings.datev;
+  info.innerHTML = `Kontenrahmen ${esc(d.kontenrahmen)}, Berater ${esc(d.beraterNr || 'fehlt')}, Mandant ${esc(d.mandantNr || 'fehlt')}. Konten stellst du unter Einstellungen ein. Die Datei liest dein Steuerbüro in DATEV Rechnungswesen über "Buchungsstapel importieren" ein.`;
+  $('.form', m.el).appendChild(info);
 }
 
 function openBeleg(id, preset) {
@@ -918,6 +991,7 @@ function openBeleg(id, preset) {
   if (isA && id) footLeft.push('<button data-a="copy">Kopieren</button>');
   if (isA && id && b.status !== 'Abgelehnt') footLeft.push('<button data-a="torechnung">In Rechnung umwandeln</button>');
   if (!isA && ['Offen'].includes(b.status)) footLeft.push('<button data-a="erinnerung">Zahlungserinnerung</button>');
+  if (!isA && b.nummer && b.status !== 'Entwurf') footLeft.push('<button data-a="xrechnung">XRechnung</button><button data-a="zugferd">ZUGFeRD-PDF</button>');
   if (!isA && ['Offen', 'Bezahlt'].includes(b.status)) footLeft.push('<button class="danger" data-a="storno">Stornieren</button>');
 
   const statusSel = isA
@@ -982,7 +1056,7 @@ function openBeleg(id, preset) {
       <td class="c-nr">${nr}</td>
       <td><textarea data-f="bezeichnung" rows="${Math.min(5, Math.max(1, String(p.bezeichnung || '').split('\n').reduce((n, l) => n + Math.max(1, Math.ceil(l.length / 48)), 0)))}" style="min-height:32px" ${dis}>${esc(p.bezeichnung)}</textarea></td>
       <td class="c-art"><select data-f="art" ${dis}>${['Lohn', 'Material', 'Sonstiges'].map(a => `<option ${a === p.art ? 'selected' : ''}>${a}</option>`).join('')}</select></td>
-      <td class="c-menge"><input data-f="menge" data-num="1" value="${esc(qtyFmt.format(num(p.menge)))}" style="text-align:right" ${dis}></td>
+      <td class="c-menge"><input data-f="menge" data-num="1" value="${esc(qtyIn.format(num(p.menge)))}" style="text-align:right" ${dis}></td>
       <td class="c-einheit"><input data-f="einheit" value="${esc(p.einheit)}" ${dis}></td>
       <td class="c-preis"><input data-f="preis" data-num="1" value="${esc(fmtNum(p.preis))}" style="text-align:right" ${dis}></td>
       <td class="c-mwst"><select data-f="mwst" ${dis}>${[19, 7, 0].map(r => `<option value="${r}" ${num(p.mwst) === r ? 'selected' : ''}>${r} %</option>`).join('')}</select></td>
@@ -1018,7 +1092,7 @@ function openBeleg(id, preset) {
     if (!f) return;
     const p = b.positionen[e.target.closest('tr').dataset.i];
     if (f === 'mwst' || f === 'art') { p[f] = f === 'mwst' ? num(e.target.value) : e.target.value; dirty = true; renderTotals(); }
-    if (e.target.dataset.num) e.target.value = f === 'preis' ? fmtNum(p[f]) : qtyFmt.format(num(p[f]));
+    if (e.target.dataset.num) e.target.value = f === 'preis' ? fmtNum(p[f]) : qtyIn.format(num(p[f]));
   });
   tbody.addEventListener('click', e => {
     const tr = e.target.closest('tr');
@@ -1053,7 +1127,7 @@ function openBeleg(id, preset) {
     if (!b.nummer && isA) b.nummer = nextNumber('angebot', b.datum);
     if (!isA) b.faellig = addDays(b.datum, num(b.zahlungsziel));
     if (b.zeitIds) {
-      db.zeiten.forEach(z => { if (b.zeitIds.includes(z.id)) z.rechnungId = b.id; });
+      db.zeiten.forEach(z => { if (b.zeitIds.includes(z.id)) { z.rechnungId = b.id; touch(z); } });
       delete b.zeitIds;
     }
     upsert('belege', b);
@@ -1113,7 +1187,7 @@ function openBeleg(id, preset) {
     st.status = 'Storniert';
     st.faellig = st.datum;
     upsert('belege', st);
-    db.zeiten.forEach(z => { if (z.rechnungId === b.id) z.rechnungId = ''; });
+    db.zeiten.forEach(z => { if (z.rechnungId === b.id) { z.rechnungId = ''; touch(z); } });
     persist();
     toast('Storniert');
     m.close(); render(); openBeleg(st.id);
@@ -1121,6 +1195,26 @@ function openBeleg(id, preset) {
   on('erinnerung', async () => {
     const p = await window.api.savePdf(belegHtml(b, 'pdf', 'erinnerung'), `Zahlungserinnerung_${b.nummer}.pdf`);
     if (p) { b.erinnerungAm = todayIso(); upsert('belege', b); toast('Zahlungserinnerung gespeichert'); }
+  });
+  const eCtx = () => ({ kunde: kundeById(b.kundeId), settings: db.settings, original: b.stornoVon ? byId('belege', b.stornoVon) : null });
+  const ePruefen = () => {
+    const fehlt = pruefeERechnung(b, eCtx());
+    if (fehlt.length) { alert('Für die E-Rechnung fehlen noch Angaben:\n\n' + fehlt.map(x => '• ' + x).join('\n')); return false; }
+    return true;
+  };
+  on('xrechnung', async () => {
+    if (!ePruefen()) return;
+    const p = await window.api.saveXRechnung(erzeugeCII(b, eCtx(), 'xrechnung'), pdfName(b).replace(/\.pdf$/, '_XRechnung.xml'));
+    if (p) toast('XRechnung gespeichert');
+  });
+  on('zugferd', async () => {
+    if (!ePruefen()) return;
+    const p = await window.api.saveZugferd({
+      html: belegHtml(b, 'pdf'), xml: erzeugeCII(b, eCtx(), 'zugferd'),
+      fileName: pdfName(b).replace(/\.pdf$/, '_ZUGFeRD.pdf'),
+      title: `${b.art || 'Rechnung'} ${b.nummer}`, author: db.settings.firma
+    });
+    if (p) toast('ZUGFeRD-PDF gespeichert');
   });
   on('del', () => {
     if (!confirm('Beleg löschen?')) return;
@@ -1263,13 +1357,17 @@ function belegHtml(b, mode, variant) {
    ========================================================= */
 function renderEinstellungen() {
   actions([{ label: 'Speichern', primary: true, onClick: saveEinstellungen }]);
+  pendingRender = false;
   const s = db.settings;
   const n = s.nummern;
+  const dv = s.datev;
+  const mo = s.mobil;
   const f = (key, label, span = 3, type = 'text') => fieldHtml({ key, label, span, type }, s[key]);
+  const d = (key, label, span = 2) => `<div class="f-${span}"><label>${esc(label)}</label><input data-dv="${key}" value="${esc(dv[key])}"></div>`;
   $('#view').innerHTML = `
     <div class="grid two">
       <div class="card"><h3>Firma</h3><div class="form" id="set-firma">
-        ${f('firma', 'Firmenname', 6)}${f('inhaber', 'Inhaber / Geschäftsführer', 6)}
+        ${f('firma', 'Firmenname', 6)}${f('inhaber', 'Inhaber / Ansprechpartner', 6)}
         ${f('strasse', 'Straße und Hausnummer', 6)}${f('plz', 'PLZ', 2)}${f('ort', 'Ort', 4)}
         ${f('telefon', 'Telefon', 3)}${f('email', 'E-Mail', 3)}${f('web', 'Webseite', 6)}
       </div></div>
@@ -1286,12 +1384,38 @@ function renderEinstellungen() {
         ${s.logo ? `<img class="logo-prev" src="${s.logo}">` : '<div class="muted" style="margin-bottom:8px">Kein Logo hinterlegt.</div>'}
         <button id="logo-pick">Logo wählen</button> ${s.logo ? '<button id="logo-del" class="danger">Entfernen</button>' : ''}
       </div>
-      <div class="card"><h3>Mitarbeiter</h3>
-        <label>Ein Name pro Zeile</label>
-        <textarea id="set-ma" rows="5">${esc(s.mitarbeiter.join('\n'))}</textarea>
+      <div class="card"><h3>Mitarbeiter und mobile App</h3>
+        <label>Mitarbeiter, ein Name pro Zeile</label>
+        <textarea id="set-ma" rows="4">${esc(s.mitarbeiter.join('\n'))}</textarea>
+        <div class="section-title">PIN für die mobile App (4 bis 8 Ziffern, leer = kein Zugang)</div>
+        <div class="form" id="set-pins">${s.mitarbeiter.map(m => `<div class="f-3"><label>${esc(m)}</label><input data-pin="${esc(m)}" value="${esc(mo.pins[m] || '')}" inputmode="numeric" maxlength="8"></div>`).join('')}</div>
+        <div class="form" style="margin-top:12px">
+          <div class="f-4 check"><input type="checkbox" id="mo-aktiv" ${mo.aktiv ? 'checked' : ''}><label for="mo-aktiv" style="margin:0">Mobile App auf diesem PC bereitstellen</label></div>
+          <div class="f-2"><label>Port</label><input id="mo-port" value="${esc(mo.port)}"></div>
+        </div>
+        <div id="mo-status" class="muted" style="margin-top:10px"></div>
+      </div>
+      <div class="card"><h3>Mehrplatzbetrieb</h3>
+        <p class="muted">Lege die Daten in einen gemeinsamen Ordner, zum Beispiel auf ein Netzlaufwerk (Z:\\Werkbank) oder ein NAS. Jeder PC im Büro wählt hier denselben Ordner. Änderungen anderer PCs erscheinen nach wenigen Sekunden.</p>
+        <p id="data-path" style="font-size:13px"></p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button id="dir-choose" class="primary">Gemeinsamen Ordner wählen</button>
+          <button id="dir-reset">Zurück zum lokalen Ordner</button>
+          <button id="bk-dir">Datenordner öffnen</button>
+        </div>
+      </div>
+      <div class="card"><h3>DATEV</h3>
+        <div class="form" id="set-datev">
+          ${d('beraterNr', 'Beraternummer', 2)}${d('mandantNr', 'Mandantennummer', 2)}
+          <div class="f-2"><label>Kontenrahmen</label><select data-dv="kontenrahmen">${['SKR03', 'SKR04'].map(x => `<option ${x === dv.kontenrahmen ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
+          ${d('sachkontenlaenge', 'Sachkontenlänge', 2)}${d('wjBeginn', 'Beginn Wirtschaftsjahr (Monat)', 2)}${d('debitorStart', 'Debitoren ab', 2)}
+          ${d('erloes19', 'Erlöse 19 %')}${d('erloes7', 'Erlöse 7 %')}${d('erloes0', 'Erlöse 0 %')}
+          ${d('erloesKU', 'Erlöse § 19 UStG')}${d('bank', 'Bankkonto')}
+        </div>
+        <p class="muted" style="font-size:12px">Debitorennummer = Debitoren ab + Ziffern der Kundennummer (K1001 wird 11001), falls beim Kunden keine eigene Nummer steht. Stimme die Konten mit deinem Steuerbüro ab.</p>
       </div>
       <div class="card"><h3>Nummernkreise</h3>
-        <div class="muted" style="margin-bottom:8px">{JJJJ} wird durch das Jahr ersetzt.</div>
+        <div class="muted" style="margin-bottom:8px">{JJJJ} wird durch das Jahr ersetzt. Zähler lassen sich nur erhöhen, damit keine Nummer doppelt vergeben wird.</div>
         <div class="form" id="set-nr">
           ${['kunde', 'projekt', 'angebot', 'rechnung'].map(k => `
             <div class="f-2"><label>${k[0].toUpperCase() + k.slice(1)}: Präfix</label><input data-nr="${k}" data-f="prefix" value="${esc(n[k].prefix)}"></div>
@@ -1304,35 +1428,75 @@ function renderEinstellungen() {
           .map(([k, l]) => `<div class="f-6"><label>${l}</label><textarea data-t="${k}" rows="3">${esc(s.texte[k])}</textarea></div>`).join('')}
       </div></div>
       <div class="card"><h3>Datensicherung</h3>
-        <p class="muted">Werkbank speichert alle Daten lokal und legt täglich eine automatische Sicherung an (30 Tage). Exportiere regelmäßig eine Sicherung auf einen USB-Stick oder in deine Cloud.</p>
+        <p class="muted">Werkbank legt täglich eine automatische Sicherung im Datenordner an (30 Tage). Exportiere zusätzlich regelmäßig eine Sicherung auf einen USB-Stick oder in deine Cloud.</p>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <button id="bk-exp" class="primary">Sicherung exportieren</button>
           <button id="bk-imp">Sicherung einspielen</button>
-          <button id="bk-dir">Datenordner öffnen</button>
         </div>
-        <p class="muted" id="data-path" style="font-size:12px"></p>
       </div>
     </div>`;
-  window.api.dataPath().then(p => { $('#data-path').textContent = 'Speicherort: ' + p; });
+  window.api.dataPath().then(p => { $('#data-path').innerHTML = `Aktueller Datenordner: <b>${esc(p.ordner)}</b>${p.lokal ? ' (lokal)' : ' (gemeinsam)'}`; });
+  mobilStatusAnzeigen();
   $('#logo-pick').addEventListener('click', async () => {
     const img = await window.api.pickImage();
-    if (img) { s.logo = img; persist(); renderEinstellungen(); }
+    if (img) { s.logo = img; touchSettings(); renderEinstellungen(); }
   });
   const ld = $('#logo-del');
-  if (ld) ld.addEventListener('click', () => { s.logo = ''; persist(); renderEinstellungen(); });
+  if (ld) ld.addEventListener('click', () => { s.logo = ''; touchSettings(); renderEinstellungen(); });
   $('#bk-exp').addEventListener('click', async () => { if (await window.api.exportBackup(db)) toast('Sicherung gespeichert'); });
   $('#bk-dir').addEventListener('click', () => window.api.openDataFolder());
   $('#bk-imp').addEventListener('click', async () => {
     const data = await window.api.importBackup();
     if (!data) return;
     if (!data.settings || !Array.isArray(data.kunden)) { alert('Die Datei ist keine gültige Werkbank-Sicherung.'); return; }
-    if (!confirm('Alle aktuellen Daten werden durch die Sicherung ersetzt. Fortfahren?')) return;
-    db = mergeDefaults(data);
-    persist();
+    if (!confirm('Alle aktuellen Daten werden durch die Sicherung ersetzt. Bei gemeinsamem Ordner gilt das für alle PCs. Fortfahren?')) return;
+    clearTimeout(saveTimer);
+    data.settings._ts = Date.now();
+    db = mergeDefaults(await window.api.replace(mergeDefaults(data)));
     toast('Sicherung eingespielt');
     render();
   });
+  $('#dir-choose').addEventListener('click', async () => {
+    clearTimeout(saveTimer);
+    await flush();
+    const data = await window.api.chooseFolder();
+    if (!data) return;
+    db = mergeDefaults(data);
+    toast('Datenordner geändert');
+    render();
+  });
+  $('#dir-reset').addEventListener('click', async () => {
+    if (!confirm('Dieser PC arbeitet danach wieder mit einem lokalen Ordner. Der aktuelle Stand wird dorthin übernommen. Fortfahren?')) return;
+    clearTimeout(saveTimer);
+    await flush();
+    db = mergeDefaults(await window.api.resetFolder());
+    toast('Lokaler Datenordner aktiv');
+    render();
+  });
+  $('#mo-aktiv').addEventListener('change', () => saveEinstellungen());
 }
+
+async function mobilStatusAnzeigen() {
+  const el = $('#mo-status');
+  if (!el) return;
+  const mo = db.settings.mobil;
+  const st = await window.api.mobilStatus(!!mo.aktiv, Number(mo.port) || 8765);
+  if (!$('#mo-status')) return;
+  if (st.fehler) { el.innerHTML = `<span style="color:var(--bad)">${esc(st.fehler)}</span>`; return; }
+  if (!st.laeuft) { el.textContent = 'Die mobile App ist ausgeschaltet.'; return; }
+  const ohnePin = db.settings.mitarbeiter.filter(m => !mo.pins[m]);
+  el.innerHTML = `
+    <div style="display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap">
+      ${st.qr ? `<img src="${st.qr}" alt="QR-Code" style="width:150px;height:150px;border:1px solid var(--line);border-radius:6px">` : ''}
+      <div style="color:var(--ink)">
+        <b>Läuft.</b> Handy mit dem Firmen-WLAN verbinden, QR-Code scannen oder Adresse eingeben:<br>
+        ${st.urls.map(u => `<code style="font-size:14px">${esc(u)}</code>`).join('<br>') || 'Keine Netzwerkverbindung gefunden.'}
+        <br><span class="muted">Tipp: Im Browser "Zum Startbildschirm hinzufügen" wählen. Beim ersten Start fragt die Windows-Firewall nach, bitte für private Netzwerke zulassen.</span>
+        ${ohnePin.length ? `<br><span style="color:var(--warn)">Ohne PIN und deshalb ohne Zugang: ${ohnePin.map(esc).join(', ')}</span>` : ''}
+      </div>
+    </div>`;
+}
+
 function saveEinstellungen() {
   const s = db.settings;
   readFields($('#set-firma'), s);
@@ -1343,7 +1507,19 @@ function saveEinstellungen() {
     n[i.dataset.f] = i.dataset.f === 'prefix' ? i.value : Math.max(i.dataset.f === 'next' ? 1 : 0, parseInt(i.value, 10) || 0);
   });
   $$('[data-t]').forEach(t => { s.texte[t.dataset.t] = t.value; });
-  persist();
+  $$('[data-dv]').forEach(i => { s.datev[i.dataset.dv] = i.value.trim(); });
+  const pins = {};
+  let pinFehler = false;
+  $$('[data-pin]').forEach(i => {
+    const v = i.value.trim();
+    if (!v) return;
+    if (!/^\d{4,8}$/.test(v)) pinFehler = true; else pins[i.dataset.pin] = v;
+  });
+  if (pinFehler) { alert('Eine PIN besteht aus 4 bis 8 Ziffern.'); return; }
+  s.mobil.pins = pins;
+  s.mobil.aktiv = $('#mo-aktiv').checked;
+  s.mobil.port = parseInt($('#mo-port').value, 10) || 8765;
+  touchSettings();
   toast('Einstellungen gespeichert');
   render();
 }
@@ -1354,11 +1530,13 @@ function saveEinstellungen() {
 async function init() {
   const data = await window.api.load();
   db = mergeDefaults(data || DEFAULT_DB());
-  if (!data) persist();
+  if (!data) await window.api.save(db);
+  window.api.onExtern(remote => { if (remote) applyRemote(remote); });
   $$('#nav a').forEach(a => a.addEventListener('click', () => go(a.dataset.view)));
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape') { const bgs = $$('.modal-bg'); if (bgs.length) bgs[bgs.length - 1].remove(); }
+    if (e.key === 'Escape') { const bgs = $$('.modal-bg'); if (bgs.length) $('[data-close]', bgs[bgs.length - 1]).click(); }
   });
   render();
+  if (db.settings.mobil.aktiv) window.api.mobilStatus(true, Number(db.settings.mobil.port) || 8765);
 }
 init();

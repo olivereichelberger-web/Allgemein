@@ -1,0 +1,9 @@
+{
+  "name": "Werkbank mobil",
+  "short_name": "Werkbank",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f4f5f7",
+  "theme_color": "#1f2a37",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}
