@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'">
+  <title>Werkbank</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">W</div>
+      <div>
+        <div class="brand-name">Werkbank</div>
+        <div class="brand-sub" id="brand-firma">Handwerker-Software</div>
+      </div>
+    </div>
+    <nav id="nav">
+      <a data-view="dashboard">Übersicht</a>
+      <div class="nav-group">Stammdaten</div>
+      <a data-view="kunden">Kunden</a>
+      <a data-view="artikel">Leistungen &amp; Material</a>
+      <div class="nav-group">Arbeit</div>
+      <a data-view="projekte">Projekte</a>
+      <a data-view="termine">Termine</a>
+      <a data-view="zeiten">Zeiterfassung</a>
+      <div class="nav-group">Belege</div>
+      <a data-view="angebote">Angebote</a>
+      <a data-view="rechnungen">Rechnungen</a>
+      <div class="nav-group">System</div>
+      <a data-view="einstellungen">Einstellungen</a>
+    </nav>
+    <div class="sidebar-foot">Version 1.0</div>
+  </aside>
+  <main>
+    <header class="topbar">
+      <h1 id="view-title">Übersicht</h1>
+      <div id="view-actions" class="actions"></div>
+    </header>
+    <section id="view" class="view"></section>
+  </main>
+  <div id="modal-root"></div>
+  <div id="toast" class="toast"></div>
+  <script src="app.js"></script>
+</body>
+</html>
