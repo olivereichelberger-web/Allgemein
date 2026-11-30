@@ -93,12 +93,18 @@
   }
 
   /* Umrechnung in Werkbank-Artikel */
-  function datanormZuArtikel(liste, { rabatt = 0, aufschlag = 0, mwst = 19, praefix = '', filter = '' } = {}) {
+  /* Einkaufspreis:
+     Nettopreis (Preiskennzeichen 2) ist dein Preis beim Großhändler, der Rabatt steckt schon drin.
+     Listenpreis (Preiskennzeichen 1) wird um den Rabatt der Rabattgruppe gemindert,
+     ohne Angabe für die Gruppe um den allgemeinen Rabatt. */
+  function datanormZuArtikel(liste, { rabatt = 0, rabattGruppen = {}, aufschlag = 0, mwst = 19, praefix = '', filter = '' } = {}) {
     const f = String(filter || '').trim().toLowerCase();
     return liste
       .filter(a => !f || a.bezeichnung.toLowerCase().includes(f) || a.warengruppe.toLowerCase() === f || a.nummer.toLowerCase().startsWith(f))
       .map(a => {
-        const ek = Math.round(a.listenpreis * (1 - Number(rabatt) / 100) * 100) / 100;
+        const gruppe = rabattGruppen[a.rabattgruppe];
+        const r = a.preisart === 'netto' ? 0 : (gruppe !== undefined && gruppe !== '' ? Number(gruppe) : Number(rabatt)) || 0;
+        const ek = Math.round(a.listenpreis * (1 - r / 100) * 100) / 100;
         return {
           nummer: (praefix ? praefix + '-' : '') + a.nummer,
           typ: 'Material',
@@ -108,6 +114,8 @@
           preis: Math.round(ek * (1 + Number(aufschlag) / 100) * 100) / 100,
           mwst: Number(mwst),
           quelle: 'Datanorm',
+          preisart: a.preisart,
+          rabattgruppe: a.rabattgruppe,
           warengruppe: a.warengruppe
         };
       });

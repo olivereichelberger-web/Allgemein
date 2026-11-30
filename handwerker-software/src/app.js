@@ -1464,20 +1464,35 @@ async function datanormDialog() {
   const { text, kodierung } = dekodiereDatanorm(Uint8Array.from(atob(datei.base64), c => c.charCodeAt(0)));
   const { artikel, preisAenderungen } = parseDatanorm(text);
   if (!artikel.length) { alert('In der Datei wurden keine Datanorm-Artikelsätze (A-Sätze) gefunden.'); return; }
-  const beispiel = artikel.slice(0, 5);
+  const netto = artikel.filter(a => a.preisart === 'netto').length;
+  const liste = artikel.length - netto;
+  // Rabattgruppen der Artikel mit Listenpreis
+  const gruppen = new Map();
+  artikel.filter(a => a.preisart !== 'netto').forEach(a => gruppen.set(a.rabattgruppe || '', (gruppen.get(a.rabattgruppe || '') || 0) + 1));
+  const merk = db.settings.datanormRabatte || {};
+  const gruppenRabatte = el => {
+    const r = {};
+    $$('[data-rg]', el).forEach(i => { if (i.value.trim() !== '') r[i.dataset.rg] = num(i.value); });
+    return r;
+  };
+  const fields = [
+    { key: 'praefix', label: 'Kürzel des Großhändlers (vor der Artikelnummer)', span: 3, placeholder: 'z. B. GC' },
+    { key: 'filter', label: 'Nur importieren: Warengruppe, Nummernanfang oder Begriff', span: 3, placeholder: 'leer = alle' },
+    ...(liste ? [{ key: 'rabatt', label: 'Rabatt auf Listenpreise ohne eigene Gruppe %', type: 'number', span: 2 }] : []),
+    { key: 'aufschlag', label: 'Dein Aufschlag auf den Einkaufspreis %', type: 'number', span: liste ? 2 : 3 },
+    { key: 'mwst', label: 'MwSt. %', type: 'number', span: liste ? 2 : 3 },
+    { key: 'ersetzen', label: 'Vorhandene Artikel mit gleicher Nummer aktualisieren', type: 'checkbox' }
+  ];
   const m = openForm({
     title: `Datanorm-Import: ${datei.name}`,
-    fields: [
-      { key: 'praefix', label: 'Kürzel des Großhändlers (vor der Artikelnummer)', span: 3, placeholder: 'z. B. GC' },
-      { key: 'filter', label: 'Nur importieren: Warengruppe, Nummernanfang oder Begriff', span: 3, placeholder: 'leer = alle' },
-      { key: 'rabatt', label: 'Dein Rabatt auf den Listenpreis %', type: 'number', span: 2 },
-      { key: 'aufschlag', label: 'Dein Aufschlag auf den Einkaufspreis %', type: 'number', span: 2 },
-      { key: 'mwst', label: 'MwSt. %', type: 'number', span: 2 },
-      { key: 'ersetzen', label: 'Vorhandene Artikel mit gleicher Nummer aktualisieren', type: 'checkbox' }
-    ],
+    fields,
     value: { praefix: '', filter: '', rabatt: 0, aufschlag: 25, mwst: db.settings.mwst, ersetzen: true },
     onSave: o => {
-      const neu = datanormZuArtikel(artikel, o);
+      const rabattGruppen = gruppenRabatte(m.el);
+      // Rabatte je Großhändler merken, damit sie beim nächsten Import vorbelegt sind
+      db.settings.datanormRabatte = { ...merk, ...Object.fromEntries(Object.entries(rabattGruppen).map(([g, v]) => [(o.praefix || '') + '|' + g, v])) };
+      touchSettings();
+      const neu = datanormZuArtikel(artikel, { ...o, rabattGruppen });
       if (!neu.length) { alert('Der Filter passt auf keinen Artikel.'); return false; }
       if (neu.length > 20000 && !confirm(`${neu.length} Artikel sind sehr viele. Werkbank wird damit langsamer. Mit einem Filter importierst du nur die Warengruppen, die du brauchst. Trotzdem alle importieren?`)) return false;
       const index = new Map(db.artikel.map(a => [a.nummer, a]));
@@ -1487,7 +1502,7 @@ async function datanormDialog() {
         const alt = index.get(a.nummer);
         if (alt) {
           if (!o.ersetzen) continue;
-          Object.assign(alt, { bezeichnung: a.bezeichnung, einheit: a.einheit, ek: a.ek, preis: a.preis, warengruppe: a.warengruppe, quelle: 'Datanorm', _ts: jetzt });
+          Object.assign(alt, { bezeichnung: a.bezeichnung, einheit: a.einheit, ek: a.ek, preis: a.preis, warengruppe: a.warengruppe, rabattgruppe: a.rabattgruppe, preisart: a.preisart, quelle: 'Datanorm', _ts: jetzt });
           aktualisiert++;
         } else {
           const n = { id: uid(), ...a, _ts: jetzt };
@@ -1503,11 +1518,37 @@ async function datanormDialog() {
   $('[data-save]', m.el).textContent = 'Importieren';
   const info = document.createElement('div');
   info.className = 'f-6';
-  info.innerHTML = `<p class="muted" style="margin:0 0 6px">${artikel.length} Artikel gefunden${preisAenderungen ? `, ${preisAenderungen} Preisänderungen eingerechnet` : ''}. Zeichensatz ${esc(kodierung)}. Einkaufspreis = Listenpreis abzüglich Rabatt, Verkaufspreis = Einkaufspreis plus Aufschlag.</p>
-    <div class="table-wrap"><table><thead><tr><th>Nr.</th><th>Bezeichnung</th><th>Einheit</th><th class="num">Listenpreis</th><th>Warengr.</th></tr></thead><tbody>
-    ${beispiel.map(a => `<tr><td>${esc(a.nummer)}</td><td>${esc(a.bezeichnung)}</td><td>${esc(a.einheit)}</td><td class="num">${eur(a.listenpreis)}</td><td>${esc(a.warengruppe)}</td></tr>`).join('')}
-    </tbody></table></div>`;
+  info.innerHTML = `
+    <div class="card soft-info" style="margin-bottom:10px">
+      <b>${artikel.length} Artikel gefunden.</b> Zeichensatz ${esc(kodierung)}${preisAenderungen ? `, ${preisAenderungen} Preisänderungen eingerechnet` : ''}.<br>
+      ${netto ? `<b>${netto}</b> mit <b>Nettopreis</b>: Das ist dein Einkaufspreis beim Großhändler, der Rabatt steckt schon drin. Werkbank rechnet nur deinen Aufschlag drauf.<br>` : ''}
+      ${liste ? `<b>${liste}</b> mit <b>Listenpreis</b>: Werkbank zieht den Rabatt der Rabattgruppe ab und rechnet dann deinen Aufschlag drauf.` : ''}
+    </div>
+    ${liste ? `<div class="section-title" style="margin-top:0">Dein Rabatt je Rabattgruppe (aus deinen Konditionen beim Großhändler)</div>
+      <div class="table-wrap" style="max-height:220px;overflow:auto"><table><thead><tr><th>Rabattgruppe</th><th class="num">Artikel</th><th style="width:140px">Rabatt %</th></tr></thead><tbody>
+      ${[...gruppen].sort((a, b) => b[1] - a[1]).map(([g, n]) => `<tr><td>${g ? esc(g) : '<span class="muted">ohne Gruppe</span>'}</td><td class="num">${n}</td><td><input data-rg="${esc(g)}" inputmode="decimal" placeholder="allgemein"></td></tr>`).join('')}
+      </tbody></table></div>` : ''}
+    <div class="section-title">Vorschau</div>
+    <div class="table-wrap"><table><thead><tr><th>Nr.</th><th>Bezeichnung</th><th>Preisart</th><th class="num">Datanorm-Preis</th><th class="num">Einkauf</th><th class="num">Verkauf</th></tr></thead><tbody id="dn-vorschau"></tbody></table></div>`;
   $('.form', m.el).appendChild(info);
+  const vorschau = () => {
+    const o = readFields($('.form', m.el), {});
+    const bsp = [...artikel.filter(a => a.preisart === 'netto').slice(0, 3), ...artikel.filter(a => a.preisart !== 'netto').slice(0, 3)];
+    const umg = datanormZuArtikel(bsp, { ...o, filter: '', rabattGruppen: gruppenRabatte(m.el) });
+    $('#dn-vorschau', m.el).innerHTML = bsp.map((a, i) => `<tr><td>${esc(a.nummer)}</td><td>${esc(a.bezeichnung)}</td><td>${a.preisart === 'netto' ? 'Netto' : 'Liste' + (a.rabattgruppe ? ' · ' + esc(a.rabattgruppe) : '')}</td><td class="num">${eur(a.listenpreis)}</td><td class="num">${eur(umg[i].ek)}</td><td class="num">${eur(umg[i].preis)}</td></tr>`).join('');
+  };
+  // Gemerkte Rabatte für diesen Großhändler vorbelegen
+  const vorbelegen = () => {
+    const pr = $('#f_praefix', m.el).value || '';
+    $$('[data-rg]', m.el).forEach(i => { const v = merk[pr + '|' + i.dataset.rg]; if (v !== undefined && !i.dataset.manuell) i.value = String(v).replace('.', ','); });
+  };
+  m.el.addEventListener('input', e => {
+    if (e.target.dataset.rg !== undefined) e.target.dataset.manuell = '1';
+    if (e.target.id === 'f_praefix') vorbelegen();
+    vorschau();
+  });
+  vorbelegen();
+  vorschau();
 }
 
 /* =========================================================

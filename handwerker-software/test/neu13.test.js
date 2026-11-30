@@ -99,3 +99,21 @@ test('App: Arbeitsbericht mit Unterschrift und Aufmaß kommen im Büro an', asyn
   assert.equal(r.daten.projekte[0].berichte.length, 2);
   assert.equal(r.daten.projekte[0].aufmasse[0].zeilen, 2);
 });
+
+test('Datanorm: Nettopreis ohne Rabatt, Listenpreis mit Rabatt je Gruppe', () => {
+  const text = [
+    'A;N;N1;00;Eckventil;;2;0;ST;000001250;R12;SAN;;',
+    'A;N;L1;00;Kupferrohr 22;;1;0;M;000001480;R20;HZG;;',
+    'A;N;L2;00;Pressfitting;;1;0;ST;000004200;R12;SAN;;',
+    'A;N;L3;00;Sonderteil;;1;0;ST;000001000;R99;SAN;;'
+  ].join('\n');
+  const { artikel } = parseDatanorm(text);
+  assert.deepEqual(artikel.map(a => a.preisart), ['netto', 'liste', 'liste', 'liste']);
+  const wb = datanormZuArtikel(artikel, { rabatt: 10, rabattGruppen: { R20: 35, R12: 42 }, aufschlag: 20 });
+  assert.deepEqual(wb.map(a => [a.nummer, a.ek, a.preis]), [
+    ['N1', 12.5, 15],      // Nettopreis: dein Preis, nur Aufschlag
+    ['L1', 9.62, 11.54],   // 14,80 minus 35 % (Gruppe R20)
+    ['L2', 24.36, 29.23],  // 42,00 minus 42 % (Gruppe R12)
+    ['L3', 9, 10.8]        // Gruppe R99 ohne Angabe: allgemeiner Rabatt 10 %
+  ]);
+});
