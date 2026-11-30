@@ -202,6 +202,12 @@ ipcMain.handle('file:pickImage', async () => {
   return `data:${mime};base64,${fs.readFileSync(filePaths[0]).toString('base64')}`;
 });
 
+ipcMain.handle('file:openBinary', async (_e, filters) => {
+  const { canceled, filePaths } = await dialog.showOpenDialog(win, { properties: ['openFile'], filters });
+  if (canceled || !filePaths[0]) return null;
+  return { name: path.basename(filePaths[0]), base64: fs.readFileSync(filePaths[0]).toString('base64') };
+});
+
 /* Windows-1252 für DATEV, UTF-8 mit BOM für Excel */
 function toCp1252(str) {
   const map = { '€': 0x80, '‚': 0x82, '„': 0x84, '…': 0x85, '‘': 0x91, '’': 0x92, '“': 0x93, '”': 0x94, '–': 0x96, '—': 0x97 };

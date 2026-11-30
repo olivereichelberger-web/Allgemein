@@ -82,6 +82,13 @@ const DEFAULT_DB = () => ({
       angebotSchluss: 'Wir freuen uns auf Ihren Auftrag. Bei Fragen erreichen Sie uns jederzeit.\n\nMit freundlichen Grüßen',
       rechnungEinleitung: 'Sehr geehrte Damen und Herren,\nfür die ausgeführten Arbeiten erlauben wir uns, wie folgt zu berechnen:',
       rechnungSchluss: 'Bitte überweisen Sie den Rechnungsbetrag ohne Abzug bis zum {FAELLIG} auf unser unten genanntes Konto.\n\nVielen Dank für Ihren Auftrag.\nMit freundlichen Grüßen'
+    },
+    mahnung: {
+      frist: 7,
+      gebuehr1: 0, gebuehr2: 2.5, gebuehr3: 2.5,
+      text1: 'Sehr geehrte Damen und Herren,\n\nsicher haben Sie unsere Rechnung {NUMMER} vom {DATUM} über {BETRAG} übersehen. Die Zahlung war am {FAELLIG} fällig.\n\nBitte überweisen Sie den offenen Betrag bis zum {FRIST} auf unser unten genanntes Konto. Sollten Sie die Zahlung bereits veranlasst haben, betrachten Sie dieses Schreiben bitte als gegenstandslos.\n\nMit freundlichen Grüßen',
+      text2: 'Sehr geehrte Damen und Herren,\n\nauf unsere Zahlungserinnerung zur Rechnung {NUMMER} vom {DATUM} haben wir bisher keinen Zahlungseingang festgestellt.\n\nBitte überweisen Sie den unten aufgeführten Gesamtbetrag bis zum {FRIST}.\n\nMit freundlichen Grüßen',
+      text3: 'Sehr geehrte Damen und Herren,\n\ntrotz Zahlungserinnerung und Mahnung ist die Rechnung {NUMMER} vom {DATUM} weiterhin offen.\n\nWir fordern Sie letztmalig auf, den unten aufgeführten Gesamtbetrag bis zum {FRIST} zu überweisen. Nach Ablauf dieser Frist geben wir die Forderung ohne weitere Ankündigung an ein Inkassounternehmen beziehungsweise in das gerichtliche Mahnverfahren ab. Die dadurch entstehenden Kosten gehen zu Ihren Lasten.\n\nMit freundlichen Grüßen'
     }
   }
 });
@@ -131,6 +138,7 @@ function mergeDefaults(data) {
   out.settings = Object.assign({}, d.settings, data.settings || {});
   out.settings.nummern = Object.assign({}, d.settings.nummern, out.settings.nummern || {});
   out.settings.texte = Object.assign({}, d.settings.texte, out.settings.texte || {});
+  out.settings.mahnung = Object.assign({}, d.settings.mahnung, out.settings.mahnung || {});
   out.settings.datev = Object.assign({}, DATEV_DEFAULT, out.settings.datev || {});
   out.settings.mobil = Object.assign({ aktiv: false, port: 8765, pins: {} }, out.settings.mobil || {});
   for (const k of SAMMLUNGEN) if (!Array.isArray(out[k])) out[k] = [];
@@ -195,7 +203,8 @@ function badge(status) {
   const cls = {
     Bezahlt: 'ok', Angenommen: 'ok', Abgeschlossen: 'ok', Abgerechnet: 'ok',
     Offen: 'info', Versendet: 'info', 'In Arbeit': 'info', Geplant: 'info',
-    Überfällig: 'bad', Abgelehnt: 'bad', Storniert: 'bad', Abgelaufen: 'warn',
+    Überfällig: 'bad', Abgelehnt: 'bad', Storniert: 'bad', Abgelaufen: 'warn', Unterschrieben: 'ok', 'Ohne Unterschrift': 'warn', 'Im Angebot': 'ok',
+    Zahlungserinnerung: 'warn', Mahnung: 'bad', 'Letzte Mahnung': 'bad',
     Entwurf: '', Anfrage: 'warn'
   }[status] ?? '';
   return `<span class="badge ${cls}">${esc(status)}</span>`;
@@ -223,7 +232,8 @@ function modal({ title, body, foot = '', wide = false }) {
   bg.addEventListener('mousedown', e => { if (e.target === bg) bg._down = true; });
   bg.addEventListener('mouseup', e => { if (e.target === bg && bg._down) close(); bg._down = false; });
   const first = $('input:not([type=hidden]):not([disabled]), select, textarea', bg);
-  if (first) setTimeout(() => first.focus(), 30);
+  // Cursor nur setzen, wenn noch kein Feld im Fenster aktiv ist
+  if (first) setTimeout(() => { if (!bg.contains(document.activeElement)) first.focus(); }, 30);
   return { el: bg, close };
 }
 
@@ -303,6 +313,7 @@ const VIEWS = {
   artikel: { title: 'Leistungen & Material', render: renderArtikel },
   projekte: { title: 'Projekte', render: renderProjekte },
   termine: { title: 'Termine', render: renderTermine },
+  plantafel: { title: 'Plantafel', render: renderPlantafel },
   zeiten: { title: 'Zeiterfassung', render: renderZeiten },
   angebote: { title: 'Angebote', render: () => renderBelege('angebot') },
   rechnungen: { title: 'Rechnungen', render: () => renderBelege('rechnung') },
@@ -529,7 +540,7 @@ function editArtikel(a) {
   });
 }
 function renderArtikel() {
-  actions([{ label: 'Neuer Artikel', primary: true, onClick: () => editArtikel() }]);
+  actions([{ label: 'Datanorm importieren', onClick: datanormDialog }, { label: 'Neuer Artikel', primary: true, onClick: () => editArtikel() }]);
   const q = state.search.artikel || '';
   const typ = state.filter.artikelTyp || '';
   const list = db.artikel.filter(a => (!typ || a.typ === typ) && matches(q, a.nummer, a.bezeichnung, a.beschreibung))
@@ -538,12 +549,12 @@ function renderArtikel() {
     <select id="f-typ"><option value="">Alle Arten</option>${['Lohn', 'Material', 'Sonstiges'].map(t => `<option ${t === typ ? 'selected' : ''}>${t}</option>`).join('')}</select>`) + (list.length ? `
     <div class="table-wrap"><table>
       <thead><tr><th>Nr.</th><th>Bezeichnung</th><th>Art</th><th>Einheit</th><th class="num">EK netto</th><th class="num">VK netto</th><th class="num">Aufschlag</th><th class="num">MwSt.</th></tr></thead>
-      <tbody>${list.map(a => `<tr class="click" data-id="${a.id}">
+      <tbody>${list.slice(0, 300).map(a => `<tr class="click" data-id="${a.id}">
         <td>${esc(a.nummer)}</td><td><b>${esc(a.bezeichnung)}</b>${a.beschreibung ? `<br><span class="muted">${esc(a.beschreibung.slice(0, 90))}</span>` : ''}</td>
         <td>${esc(a.typ)}</td><td>${esc(a.einheit)}</td>
         <td class="num">${a.ek ? eur(a.ek) : ''}</td><td class="num">${eur(a.preis)}</td>
         <td class="num">${a.ek ? Math.round((a.preis / a.ek - 1) * 100) + ' %' : ''}</td><td class="num">${a.mwst} %</td></tr>`).join('')}
-      </tbody></table></div>` : `<div class="card empty">Keine Artikel gefunden.</div>`);
+      </tbody></table></div>${list.length > 300 ? `<p class="muted">${list.length} Artikel gefunden, angezeigt werden die ersten 300. Grenze die Suche ein.</p>` : ''}` : `<div class="card empty">Keine Artikel gefunden.</div>`);
   bindSearch('artikel', renderArtikel);
   $('#f-typ').addEventListener('change', e => { state.filter.artikelTyp = e.target.value; renderArtikel(); });
   bindRows(id => editArtikel(byId('artikel', id)));
@@ -620,6 +631,8 @@ function openProjekt(id) {
   const offeneZeiten = zeiten.filter(z => !z.rechnungId);
   const termine = db.termine.filter(t => t.projektId === id).sort((a, b) => a.datum.localeCompare(b.datum));
   const fotos = db.fotos.filter(f => f.projektId === id).sort((a, b) => (b.datum || '').localeCompare(a.datum || ''));
+  const berichte = db.berichte.filter(x => x.projektId === id).sort((a, b) => (b.datum || '').localeCompare(a.datum || ''));
+  const aufmasse = db.aufmasse.filter(x => x.projektId === id).sort((a, b) => (b.datum || '').localeCompare(a.datum || ''));
   const stdSum = zeiten.reduce((s, z) => s + z.stunden, 0);
   const stdOffen = offeneZeiten.reduce((s, z) => s + z.stunden, 0);
   const body = `
@@ -643,12 +656,17 @@ function openProjekt(id) {
     ${zeiten.length ? `<div class="table-wrap"><table><thead><tr><th>Datum</th><th>Mitarbeiter</th><th>Tätigkeit</th><th class="num">Stunden</th><th>Status</th></tr></thead><tbody>
       ${zeiten.slice(0, 30).map(z => `<tr class="click" data-zeit="${z.id}"><td>${fmtDate(z.datum)}</td><td>${esc(z.mitarbeiter)}</td><td>${esc(z.taetigkeit)}</td><td class="num">${qtyFmt.format(z.stunden)}</td><td>${z.rechnungId ? badge('Abgerechnet') : badge('Offen')}</td></tr>`).join('')}
     </tbody></table></div>` : '<div class="muted">Noch keine Zeiten erfasst.</div>'}
+    <div class="section-title">Arbeitsberichte und Aufmaße</div>
+    ${berichte.length || aufmasse.length ? `<div class="table-wrap"><table><thead><tr><th>Datum</th><th>Art</th><th>Inhalt</th><th>Von</th><th>Status</th></tr></thead><tbody>
+      ${berichte.map(x => `<tr class="click" data-bericht="${x.id}"><td>${fmtDate(x.datum)}</td><td>Arbeitsbericht</td><td>${esc(x.arbeiten.slice(0, 70))}${x.arbeiten.length > 70 ? '…' : ''}</td><td>${esc(x.mitarbeiter)}</td><td>${x.unterschrift ? badge('Unterschrieben') : badge('Ohne Unterschrift')}${x.rechnungId ? ' ' + badge('Abgerechnet') : ''}</td></tr>`).join('')}
+      ${aufmasse.map(x => `<tr class="click" data-aufmass="${x.id}"><td>${fmtDate(x.datum)}</td><td>Aufmaß</td><td>${esc(x.titel)}, ${x.zeilen.length} Zeilen</td><td>${esc(x.mitarbeiter)}</td><td>${x.angebotId ? badge('Im Angebot') : badge('Offen')}</td></tr>`).join('')}
+    </tbody></table></div>` : '<div class="muted">Noch keine Berichte oder Aufmaße. Sie kommen über die mobile App oder über "Aufmaß erfassen".</div>'}
     <div class="section-title">Fotos (${fotos.length})</div>
     <div class="fotos" id="fotos">${fotos.length ? fotos.map(f => `<figure data-foto="${f.id}"><div class="ph"></div><figcaption>${fmtDate(f.datum)} ${esc(f.mitarbeiter || '')}${f.notiz ? '<br>' + esc(f.notiz) : ''}</figcaption></figure>`).join('') : '<div class="muted">Noch keine Fotos. Fotos kommen über die mobile App oder über "Fotos hinzufügen".</div>'}</div>
     <div class="section-title">Termine</div>
     ${termine.length ? termine.map(t => `<div class="list-row click" data-termin="${t.id}" style="cursor:pointer"><span>${fmtDate(t.datum)} ${esc(t.von)} · ${esc(t.titel)}</span><span class="muted">${esc(t.mitarbeiter || '')}</span></div>`).join('') : '<div class="muted">Keine Termine.</div>'}
   `;
-  const foot = `<div><button data-a="edit">Projekt bearbeiten</button> <button data-a="fotos">Fotos hinzufügen</button></div>
+  const foot = `<div><button data-a="edit">Projekt bearbeiten</button> <button data-a="fotos">Fotos hinzufügen</button> <button data-a="aufmass">Aufmaß erfassen</button></div>
     <div class="right">
       <button data-a="termin">Termin</button>
       <button data-a="zeit">Zeit erfassen</button>
@@ -664,6 +682,9 @@ function openProjekt(id) {
   on('angebot', () => { m.close(); openBeleg(null, { typ: 'angebot', projektId: id, kundeId: p.kundeId, betreff: p.titel }); });
   on('rechnung', () => { m.close(); openBeleg(null, { typ: 'rechnung', projektId: id, kundeId: p.kundeId, betreff: p.titel }); });
   on('abrechnen', () => { m.close(); zeitenAbrechnen(id); });
+  on('aufmass', () => { m.close(); openAufmass(null, id); });
+  $$('[data-bericht]', m.el).forEach(e => e.addEventListener('click', () => { m.close(); openBericht(e.dataset.bericht); }));
+  $$('[data-aufmass]', m.el).forEach(e => e.addEventListener('click', () => { m.close(); openAufmass(e.dataset.aufmass); }));
   on('fotos', async () => {
     const neu = await window.api.fotosAdd(id);
     if (!neu.length) return;
@@ -875,7 +896,7 @@ function renderBelege(typ) {
   const key = typ;
   const st = state.filter[key] || '';
   actions([
-    ...(isA ? [] : [{ label: 'DATEV-Export', onClick: datevDialog }, { label: 'Rechnungsausgangsbuch (CSV)', onClick: exportRechnungenCsv }]),
+    ...(isA ? [] : [{ label: 'Mahnliste', onClick: mahnliste }, { label: 'DATEV-Export', onClick: datevDialog }, { label: 'Rechnungsausgangsbuch (CSV)', onClick: exportRechnungenCsv }]),
     { label: isA ? 'Neues Angebot' : 'Neue Rechnung', primary: true, onClick: () => openBeleg(null, { typ }) }
   ]);
   const q = state.search[key] || '';
@@ -895,7 +916,7 @@ function renderBelege(typ) {
           <td>${esc(b.nummer || 'Entwurf')}${b.art && b.art !== 'Rechnung' ? `<br><span class="muted">${esc(b.art)}</span>` : ''}</td><td>${fmtDate(b.datum)}</td>
           <td>${esc(kundeName(kundeById(b.kundeId)))}</td><td>${esc(b.betreff)}</td>
           <td>${fmtDate(isA ? b.gueltigBis : b.faellig)}</td>
-          <td class="num">${eur(c.netto)}</td><td class="num">${eur(c.brutto)}</td><td>${badge(belegStatus(b))}</td></tr>`;
+          <td class="num">${eur(c.netto)}</td><td class="num">${eur(c.brutto)}</td><td>${badge(belegStatus(b))}${b.status === 'Offen' && (b.mahnungen || []).length ? ' ' + badge(MAHNSTUFEN[b.mahnungen.length]) : ''}</td></tr>`;
       }).join('')}</tbody>
       <tfoot><tr><th colspan="5">Summe (${list.length})</th><th class="num">${eur(sums.n)}</th><th class="num">${eur(sums.b)}</th><th></th></tr></tfoot>
     </table></div>` : `<div class="card empty">${isA ? 'Keine Angebote gefunden.' : 'Keine Rechnungen gefunden.'}</div>`);
@@ -975,7 +996,7 @@ function openBeleg(id, preset) {
       <tbody id="pos-body"></tbody>
     </table></div>
     ${locked ? '' : `<div class="toolbar" style="margin-top:10px">
-      <select id="artikel-pick" style="max-width:420px"><option value="">Artikel aus Katalog einfügen</option>${db.artikel.slice().sort((x, y) => (x.nummer || '').localeCompare(y.nummer || '')).map(a => `<option value="${a.id}">${esc(a.nummer)} ${esc(a.bezeichnung)} (${eur(a.preis)}/${esc(a.einheit)})</option>`).join('')}</select>
+      <div class="pick"><input id="artikel-such" placeholder="Artikel aus Katalog suchen (Nummer oder Bezeichnung)" autocomplete="off"><div class="pick-liste" id="artikel-liste" hidden></div></div>
       <button data-a="addpos">Freie Position</button>
       <button data-a="addtext">Textzeile / Titel</button>
     </div>`}
@@ -990,7 +1011,9 @@ function openBeleg(id, preset) {
   if (!isA && b.status === 'Entwurf' && id) footLeft.push('<button class="danger" data-a="del">Entwurf löschen</button>');
   if (isA && id) footLeft.push('<button data-a="copy">Kopieren</button>');
   if (isA && id && b.status !== 'Abgelehnt') footLeft.push('<button data-a="torechnung">In Rechnung umwandeln</button>');
-  if (!isA && ['Offen'].includes(b.status)) footLeft.push('<button data-a="erinnerung">Zahlungserinnerung</button>');
+  const stufe = naechsteMahnstufe(b);
+  if (!isA && b.status === 'Offen' && stufe) footLeft.push(`<button data-a="mahnen">${MAHNSTUFEN[stufe]} erstellen</button>`);
+  if (!isA && (b.mahnungen || []).length) footLeft.push('<button data-a="mahnverlauf">Mahnverlauf</button>');
   if (!isA && b.nummer && b.status !== 'Entwurf') footLeft.push('<button data-a="xrechnung">XRechnung</button><button data-a="zugferd">ZUGFeRD-PDF</button>');
   if (!isA && ['Offen', 'Bezahlt'].includes(b.status)) footLeft.push('<button class="danger" data-a="storno">Stornieren</button>');
 
@@ -1101,15 +1124,11 @@ function openBeleg(id, preset) {
     if (e.target.hasAttribute('data-rm')) { b.positionen.splice(i, 1); dirty = true; renderPos(); }
     if (e.target.dataset.mv && i > 0) { const [x] = b.positionen.splice(i, 1); b.positionen.splice(i - 1, 0, x); dirty = true; renderPos(); }
   });
-  const pick = $('#artikel-pick', el);
-  if (pick) pick.addEventListener('change', () => {
-    const a = byId('artikel', pick.value);
-    if (a) {
-      b.positionen.push({ id: uid(), art: a.typ, bezeichnung: a.bezeichnung + (a.beschreibung ? '\n' + a.beschreibung : ''), menge: 1, einheit: a.einheit, preis: a.preis, mwst: a.mwst, artikelId: a.id });
-      dirty = true;
-      renderPos();
-    }
-    pick.value = '';
+  const such = $('#artikel-such', el);
+  if (such) artikelSuche(such, $('#artikel-liste', el), a => {
+    b.positionen.push({ id: uid(), art: a.typ, bezeichnung: a.bezeichnung + (a.beschreibung ? '\n' + a.beschreibung : ''), menge: 1, einheit: a.einheit, preis: a.preis, mwst: a.mwst, artikelId: a.id });
+    dirty = true;
+    renderPos();
   });
   const on = (a, fn) => { const x = $(`[data-a="${a}"]`, el); if (x) x.addEventListener('click', fn); };
   on('addpos', () => { b.positionen.push({ id: uid(), art: 'Lohn', bezeichnung: '', menge: 1, einheit: 'Std', preis: 0, mwst: s.mwst }); dirty = true; renderPos(); $$('textarea[data-f]', tbody).pop()?.focus(); });
@@ -1126,6 +1145,8 @@ function openBeleg(id, preset) {
     if (!locked && !validate()) return false;
     if (!b.nummer && isA) b.nummer = nextNumber('angebot', b.datum);
     if (!isA) b.faellig = addDays(b.datum, num(b.zahlungsziel));
+    if (b.berichtId) { const r = byId('berichte', b.berichtId); if (r) { r.rechnungId = b.id; upsert('berichte', r); } delete b.berichtId; }
+    if (b.aufmassId) { const am = byId('aufmasse', b.aufmassId); if (am) { am.angebotId = b.id; upsert('aufmasse', am); } delete b.aufmassId; }
     if (b.zeitIds) {
       db.zeiten.forEach(z => { if (b.zeitIds.includes(z.id)) { z.rechnungId = b.id; touch(z); } });
       delete b.zeitIds;
@@ -1192,9 +1213,9 @@ function openBeleg(id, preset) {
     toast('Storniert');
     m.close(); render(); openBeleg(st.id);
   });
-  on('erinnerung', async () => {
-    const p = await window.api.savePdf(belegHtml(b, 'pdf', 'erinnerung'), `Zahlungserinnerung_${b.nummer}.pdf`);
-    if (p) { b.erinnerungAm = todayIso(); upsert('belege', b); toast('Zahlungserinnerung gespeichert'); }
+  on('mahnen', () => { m.close(); mahnen(b.id); });
+  on('mahnverlauf', () => {
+    alert((b.mahnungen || []).map(x => `${MAHNSTUFEN[x.stufe]} vom ${fmtDate(x.datum)}, Frist ${fmtDate(x.frist)}${num(x.gebuehr) ? ', Gebühr ' + eur(x.gebuehr) : ''}`).join('\n'));
   });
   const eCtx = () => ({ kunde: kundeById(b.kundeId), settings: db.settings, original: b.stornoVon ? byId('belege', b.stornoVon) : null });
   const ePruefen = () => {
@@ -1259,13 +1280,14 @@ function belegHtml(b, mode, variant) {
   const p = projektById(b.projektId);
   const c = calc(b);
   const isA = b.typ === 'angebot';
-  const erinnerung = variant === 'erinnerung';
-  const titel = erinnerung ? 'Zahlungserinnerung' : isA ? 'Angebot' : (b.art || 'Rechnung');
+  const mahnung = variant && variant.stufe ? variant : null;
+  const erinnerung = !!mahnung;
+  const titel = mahnung ? MAHNSTUFEN[mahnung.stufe] : isA ? 'Angebot' : (b.art || 'Rechnung');
   const absender = [s.firma, s.strasse, [s.plz, s.ort].filter(Boolean).join(' ')].filter(Boolean).join(' · ');
   const info = [
     [isA ? 'Angebotsnummer' : 'Rechnungsnummer', b.nummer || 'Entwurf'],
     [isA ? 'Angebotsdatum' : 'Rechnungsdatum', fmtDate(b.datum)],
-    ...(erinnerung ? [['Datum der Erinnerung', fmtDate(todayIso())]] : []),
+    ...(mahnung ? [['Datum', fmtDate(mahnung.datum)], ['Zahlbar bis', fmtDate(mahnung.frist)]] : []),
     ['Kundennummer', k?.nummer],
     ...(p ? [['Projekt', p.nummer]] : []),
     ...(!isA && (b.leistungVon || b.leistungBis) ? [['Leistungszeitraum', [fmtDate(b.leistungVon), fmtDate(b.leistungBis)].filter(Boolean).join(' bis ')]] : []),
@@ -1284,7 +1306,14 @@ function belegHtml(b, mode, variant) {
       <td class="r">${qtyFmt.format(num(x.menge))}</td><td>${esc(x.einheit)}</td><td class="r">${fmtNum(x.preis)}</td><td class="r">${fmtNum(num(x.menge) * num(x.preis))}</td></tr>`;
   }).join('');
   const schluss = (b.schluss || '').replace('{FAELLIG}', fmtDate(b.faellig || addDays(b.datum, num(b.zahlungsziel))));
-  const erinnerungText = `Sehr geehrte Damen und Herren,\n\nsicher haben Sie unsere Rechnung ${b.nummer} vom ${fmtDate(b.datum)} über ${eur(c.brutto)} übersehen. Die Zahlung war am ${fmtDate(b.faellig)} fällig.\n\nBitte überweisen Sie den offenen Betrag bis zum ${fmtDate(addDays(todayIso(), 7))} auf unser unten genanntes Konto. Sollten Sie die Zahlung bereits veranlasst haben, betrachten Sie dieses Schreiben bitte als gegenstandslos.\n\nMit freundlichen Grüßen`;
+  const mahnStand = mahnung ? mahnSumme({ ...b, mahnungen: (b.mahnungen || []).filter(x => x.stufe < mahnung.stufe) }, mahnung.gebuehr) : null;
+  const erinnerungText = mahnung ? String(db.settings.mahnung['text' + mahnung.stufe] || '')
+    .replaceAll('{NUMMER}', b.nummer).replaceAll('{DATUM}', fmtDate(b.datum)).replaceAll('{BETRAG}', eur(c.brutto))
+    .replaceAll('{FAELLIG}', fmtDate(b.faellig)).replaceAll('{FRIST}', fmtDate(mahnung.frist)) : '';
+  const mahnTabelle = mahnung ? `<table class="pos" style="width:110mm;margin-top:4mm"><tbody>
+      <tr><td>Rechnung ${esc(b.nummer)} vom ${fmtDate(b.datum)}, fällig am ${fmtDate(b.faellig)}</td><td class="r">${eur(mahnStand.offen)}</td></tr>
+      ${mahnStand.gebuehren ? `<tr><td>Mahngebühren</td><td class="r">${eur(mahnStand.gebuehren)}</td></tr>` : ''}
+      <tr><td><b>Offener Gesamtbetrag</b></td><td class="r"><b>${eur(mahnStand.gesamt)}</b></td></tr></tbody></table>` : '';
   const footerCols = `
     <div><b>${esc(s.firma)}</b><br>${esc(s.inhaber)}${s.inhaber ? '<br>' : ''}${esc(s.strasse)}<br>${esc([s.plz, s.ort].filter(Boolean).join(' '))}</div>
     <div>${s.telefon ? 'Tel. ' + esc(s.telefon) + '<br>' : ''}${s.email ? esc(s.email) + '<br>' : ''}${esc(s.web)}</div>
@@ -1335,7 +1364,7 @@ function belegHtml(b, mode, variant) {
     <h1>${esc(titel)}${b.nummer ? ' ' + esc(b.nummer) : ''}</h1>
     ${b.betreff ? `<div class="betreff">${esc(b.betreff)}</div>` : ''}
     ${baustelle}
-    ${erinnerung ? `<div class="text">${nl2br(erinnerungText)}</div>` : `
+    ${erinnerung ? `<div class="text">${nl2br(erinnerungText)}</div>${mahnTabelle}` : `
     <div class="text">${nl2br(b.einleitung)}</div>
     <table class="pos"><thead><tr><th style="width:9mm">Pos</th><th>Bezeichnung</th><th class="r" style="width:16mm">Menge</th><th style="width:16mm">Einheit</th><th class="r" style="width:23mm">Einzelpreis €</th><th class="r" style="width:25mm">Gesamt €</th></tr></thead>
       <tbody>${rows}</tbody></table>
@@ -1350,6 +1379,378 @@ function belegHtml(b, mode, variant) {
     <div class="text">${nl2br(schluss)}</div>`}
     <div class="foot">${footerCols}</div>
   </div></body></html>`;
+}
+
+/* =========================================================
+   Mahnwesen
+   ========================================================= */
+async function mahnen(id) {
+  const b = byId('belege', id);
+  const stufe = naechsteMahnstufe(b);
+  if (!stufe) { alert('Alle drei Mahnstufen sind bereits verschickt.'); return; }
+  const mw = db.settings.mahnung;
+  const m = { stufe, datum: todayIso(), frist: addDays(todayIso(), num(mw.frist) || 7), gebuehr: num(mw['gebuehr' + stufe]) };
+  const p = await window.api.savePdf(belegHtml(b, 'pdf', m), `${MAHNSTUFEN[stufe].replace(/\s/g, '_')}_${b.nummer}.pdf`);
+  if (!p) return;
+  b.mahnungen = [...(b.mahnungen || []), m];
+  upsert('belege', b);
+  toast(`${MAHNSTUFEN[stufe]} gespeichert`);
+  render();
+}
+
+function mahnliste() {
+  const heute = todayIso();
+  const liste = db.belege.filter(b => b.typ === 'rechnung' && b.status === 'Offen' && b.faellig && b.faellig < heute)
+    .map(b => {
+      const letzte = (b.mahnungen || []).at(-1);
+      const stufe = naechsteMahnstufe(b);
+      // Neue Stufe erst, wenn die Frist der letzten abgelaufen ist
+      const faellig = !letzte || letzte.frist < heute;
+      return { b, letzte, stufe, faellig };
+    })
+    .sort((x, y) => x.b.faellig.localeCompare(y.b.faellig));
+  const body = liste.length ? `<div class="table-wrap"><table><thead><tr><th>Rechnung</th><th>Kunde</th><th>Fällig seit</th><th class="num">Offen</th><th>Letzte Stufe</th><th></th></tr></thead><tbody>
+    ${liste.map(({ b, letzte, stufe, faellig }) => `<tr><td>${esc(b.nummer)}</td><td>${esc(kundeName(kundeById(b.kundeId)))}</td>
+      <td>${fmtDate(b.faellig)}<br><span class="muted">${Math.round((new Date(heute) - new Date(b.faellig)) / 864e5)} Tage</span></td>
+      <td class="num">${eur(mahnSumme(b).gesamt)}</td>
+      <td>${letzte ? `${esc(MAHNSTUFEN[letzte.stufe])}<br><span class="muted">Frist ${fmtDate(letzte.frist)}</span>` : '<span class="muted">noch keine</span>'}</td>
+      <td>${!stufe ? '<span class="muted">Inkasso oder Mahnbescheid prüfen</span>' : faellig ? `<button class="small primary" data-mahn="${b.id}">${esc(MAHNSTUFEN[stufe])}</button>` : '<span class="muted">Frist läuft</span>'}</td></tr>`).join('')}
+    </tbody></table></div>` : '<div class="empty">Keine überfälligen Rechnungen.</div>';
+  const m = modal({ title: 'Mahnliste', body, wide: true });
+  $$('[data-mahn]', m.el).forEach(btn => btn.addEventListener('click', async () => { await mahnen(btn.dataset.mahn); m.close(); mahnliste(); }));
+}
+
+/* =========================================================
+   Artikelsuche (auch für große Datanorm-Kataloge)
+   ========================================================= */
+function artikelSuche(input, liste, onPick) {
+  let treffer = [];
+  let aktiv = 0;
+  const zeigen = () => {
+    const q = input.value.trim().toLowerCase();
+    if (!q) { liste.hidden = true; return; }
+    const worte = q.split(/\s+/);
+    treffer = [];
+    for (const a of db.artikel) {
+      const t = (a.nummer + ' ' + a.bezeichnung).toLowerCase();
+      if (worte.every(w => t.includes(w))) { treffer.push(a); if (treffer.length >= 30) break; }
+    }
+    aktiv = 0;
+    liste.innerHTML = treffer.length ? treffer.map((a, i) => `<div class="pick-item ${i === 0 ? 'on' : ''}" data-i="${i}"><span><b>${esc(a.nummer)}</b> ${esc(a.bezeichnung)}</span><span class="muted">${eur(a.preis)} / ${esc(a.einheit)}</span></div>`).join('') : '<div class="pick-item muted">Kein Artikel gefunden</div>';
+    liste.hidden = false;
+  };
+  const waehlen = i => { const a = treffer[i]; if (!a) return; onPick(a); input.value = ''; liste.hidden = true; input.focus(); };
+  input.addEventListener('input', zeigen);
+  input.addEventListener('keydown', e => {
+    if (liste.hidden) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      aktiv = Math.max(0, Math.min(treffer.length - 1, aktiv + (e.key === 'ArrowDown' ? 1 : -1)));
+      $$('.pick-item', liste).forEach((el, i) => el.classList.toggle('on', i === aktiv));
+    }
+    if (e.key === 'Enter') { e.preventDefault(); waehlen(aktiv); }
+    if (e.key === 'Escape') { e.stopPropagation(); liste.hidden = true; }
+  });
+  liste.addEventListener('mousedown', e => { const it = e.target.closest('[data-i]'); if (it) { e.preventDefault(); waehlen(Number(it.dataset.i)); } });
+  input.addEventListener('blur', () => setTimeout(() => { liste.hidden = true; }, 150));
+}
+
+/* =========================================================
+   Datanorm-Import
+   ========================================================= */
+async function datanormDialog() {
+  const datei = await window.api.openBinary([{ name: 'Datanorm', extensions: ['001', '002', '003', '004', '005', '006', '007', '008', '009', 'dat', 'txt', 'csv', '*'] }]);
+  if (!datei) return;
+  const { text, kodierung } = dekodiereDatanorm(Uint8Array.from(atob(datei.base64), c => c.charCodeAt(0)));
+  const { artikel, preisAenderungen } = parseDatanorm(text);
+  if (!artikel.length) { alert('In der Datei wurden keine Datanorm-Artikelsätze (A-Sätze) gefunden.'); return; }
+  const beispiel = artikel.slice(0, 5);
+  const m = openForm({
+    title: `Datanorm-Import: ${datei.name}`,
+    fields: [
+      { key: 'praefix', label: 'Kürzel des Großhändlers (vor der Artikelnummer)', span: 3, placeholder: 'z. B. GC' },
+      { key: 'filter', label: 'Nur importieren: Warengruppe, Nummernanfang oder Begriff', span: 3, placeholder: 'leer = alle' },
+      { key: 'rabatt', label: 'Dein Rabatt auf den Listenpreis %', type: 'number', span: 2 },
+      { key: 'aufschlag', label: 'Dein Aufschlag auf den Einkaufspreis %', type: 'number', span: 2 },
+      { key: 'mwst', label: 'MwSt. %', type: 'number', span: 2 },
+      { key: 'ersetzen', label: 'Vorhandene Artikel mit gleicher Nummer aktualisieren', type: 'checkbox' }
+    ],
+    value: { praefix: '', filter: '', rabatt: 0, aufschlag: 25, mwst: db.settings.mwst, ersetzen: true },
+    onSave: o => {
+      const neu = datanormZuArtikel(artikel, o);
+      if (!neu.length) { alert('Der Filter passt auf keinen Artikel.'); return false; }
+      if (neu.length > 20000 && !confirm(`${neu.length} Artikel sind sehr viele. Werkbank wird damit langsamer. Mit einem Filter importierst du nur die Warengruppen, die du brauchst. Trotzdem alle importieren?`)) return false;
+      const index = new Map(db.artikel.map(a => [a.nummer, a]));
+      let angelegt = 0, aktualisiert = 0;
+      const jetzt = Date.now();
+      for (const a of neu) {
+        const alt = index.get(a.nummer);
+        if (alt) {
+          if (!o.ersetzen) continue;
+          Object.assign(alt, { bezeichnung: a.bezeichnung, einheit: a.einheit, ek: a.ek, preis: a.preis, warengruppe: a.warengruppe, quelle: 'Datanorm', _ts: jetzt });
+          aktualisiert++;
+        } else {
+          const n = { id: uid(), ...a, _ts: jetzt };
+          db.artikel.push(n);
+          index.set(n.nummer, n);
+          angelegt++;
+        }
+      }
+      persist();
+      alert(`Import fertig: ${angelegt} Artikel angelegt, ${aktualisiert} aktualisiert.`);
+    }
+  });
+  $('[data-save]', m.el).textContent = 'Importieren';
+  const info = document.createElement('div');
+  info.className = 'f-6';
+  info.innerHTML = `<p class="muted" style="margin:0 0 6px">${artikel.length} Artikel gefunden${preisAenderungen ? `, ${preisAenderungen} Preisänderungen eingerechnet` : ''}. Zeichensatz ${esc(kodierung)}. Einkaufspreis = Listenpreis abzüglich Rabatt, Verkaufspreis = Einkaufspreis plus Aufschlag.</p>
+    <div class="table-wrap"><table><thead><tr><th>Nr.</th><th>Bezeichnung</th><th>Einheit</th><th class="num">Listenpreis</th><th>Warengr.</th></tr></thead><tbody>
+    ${beispiel.map(a => `<tr><td>${esc(a.nummer)}</td><td>${esc(a.bezeichnung)}</td><td>${esc(a.einheit)}</td><td class="num">${eur(a.listenpreis)}</td><td>${esc(a.warengruppe)}</td></tr>`).join('')}
+    </tbody></table></div>`;
+  $('.form', m.el).appendChild(info);
+}
+
+/* =========================================================
+   Formulare: Arbeitsbericht und Aufmaß
+   ========================================================= */
+function formularHtml(titel, p, infos, inhalt) {
+  const s = db.settings;
+  const k = kundeById(p?.kundeId);
+  return `<!doctype html><html lang="de"><head><meta charset="utf-8"><title>${esc(titel)}</title><style>
+    @page { size: A4; margin: 15mm 18mm 18mm 22mm; }
+    body { margin: 0; font: 10pt/1.45 "Segoe UI", Arial, sans-serif; color: #1d2433; }
+    .kopf { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 1.5pt solid #e8630a; padding-bottom: 4mm; margin-bottom: 6mm; }
+    .kopf img { max-height: 16mm; max-width: 60mm; } .firma { text-align: right; font-size: 8.5pt; color: #555; } .firma b { font-size: 11pt; color: #1d2433; }
+    h1 { font-size: 16pt; margin: 0 0 4mm; }
+    .info { display: grid; grid-template-columns: 1fr 1fr; gap: 1mm 10mm; margin-bottom: 6mm; font-size: 9.5pt; } .info div span { color: #666; display: inline-block; min-width: 30mm; }
+    h2 { font-size: 11pt; margin: 6mm 0 2mm; } .box { border: 0.5pt solid #ccc; border-radius: 2mm; padding: 3mm 4mm; white-space: pre-wrap; min-height: 12mm; }
+    table { width: 100%; border-collapse: collapse; } th, td { text-align: left; padding: 1.6mm 2mm; border-bottom: 0.4pt solid #ddd; font-size: 9.5pt; vertical-align: top; } th { background: #f2f3f5; font-size: 8.5pt; } .r { text-align: right; white-space: nowrap; }
+    .sig { margin-top: 8mm; display: flex; gap: 12mm; } .sig div { flex: 1; } .sig img { height: 22mm; display: block; } .linie { border-top: 0.6pt solid #1d2433; padding-top: 1mm; font-size: 8.5pt; color: #555; }
+    tr { page-break-inside: avoid; }
+  </style></head><body>
+    <div class="kopf"><div>${s.logo ? `<img src="${s.logo}">` : `<b style="font-size:14pt">${esc(s.firma)}</b>`}</div>
+      <div class="firma"><b>${esc(s.firma)}</b><br>${esc(s.strasse)}, ${esc([s.plz, s.ort].filter(Boolean).join(' '))}<br>${esc(s.telefon)} · ${esc(s.email)}</div></div>
+    <h1>${esc(titel)}</h1>
+    <div class="info">
+      <div><span>Kunde</span>${esc(kundeName(k))}</div>
+      <div><span>Projekt</span>${esc(p ? p.nummer + ' ' + p.titel : '')}</div>
+      <div><span>Baustelle</span>${esc(p?.baustelle || [k?.strasse, [k?.plz, k?.ort].filter(Boolean).join(' ')].filter(Boolean).join(', '))}</div>
+      ${infos.map(([a, v]) => `<div><span>${esc(a)}</span>${esc(v)}</div>`).join('')}
+    </div>
+    ${inhalt}
+  </body></html>`;
+}
+
+function findeArtikel(text) {
+  const t = String(text || '').trim().toLowerCase();
+  if (!t) return null;
+  return db.artikel.find(a => a.bezeichnung.toLowerCase() === t)
+    || db.artikel.find(a => t.includes(a.bezeichnung.toLowerCase()) && a.bezeichnung.length > 3)
+    || db.artikel.find(a => a.bezeichnung.toLowerCase().includes(t) && t.length > 3)
+    || null;
+}
+
+function materialZeilen(text) {
+  return String(text || '').split('\n').map(z => z.trim()).filter(Boolean).map(z => {
+    const m = z.match(/^([\d.,]+)\s*([A-Za-zÄÖÜäöüß²³]{1,8}\.?)?\s+(.+)$/);
+    if (m) return { menge: num(m[1]), einheit: (m[2] || 'Stk').replace(/\.$/, ''), text: m[3] };
+    return { menge: 1, einheit: 'Stk', text: z };
+  });
+}
+
+function openBericht(id) {
+  const r = byId('berichte', id);
+  if (!r) return;
+  const p = projektById(r.projektId);
+  const mat = materialZeilen(r.material);
+  const body = `
+    <div class="grid two" style="margin-bottom:12px">
+      <div><div class="muted">Projekt</div><b>${esc(p ? p.nummer + ' ' + p.titel : '')}</b><br>${esc(kundeName(kundeById(p?.kundeId)))}</div>
+      <div><div class="muted">Datum, Mitarbeiter, Stunden</div>${fmtDate(r.datum)} · ${esc(r.mitarbeiter)} · ${qtyFmt.format(r.stunden)} Std</div>
+    </div>
+    <div class="section-title">Ausgeführte Arbeiten</div><div class="card" style="white-space:pre-wrap">${esc(r.arbeiten)}</div>
+    <div class="section-title">Material</div>
+    ${mat.length ? `<div class="table-wrap"><table><thead><tr><th class="num">Menge</th><th>Einheit</th><th>Material</th><th>Katalog</th></tr></thead><tbody>
+      ${mat.map(x => { const a = findeArtikel(x.text); return `<tr><td class="num">${qtyFmt.format(x.menge)}</td><td>${esc(x.einheit)}</td><td>${esc(x.text)}</td><td>${a ? esc(a.nummer) + ' · ' + eur(a.preis) : '<span class="muted">nicht gefunden, Preis 0</span>'}</td></tr>`; }).join('')}
+    </tbody></table></div>` : '<div class="muted">Kein Material eingetragen.</div>'}
+    <div class="section-title">Unterschrift</div>
+    ${r.unterschrift ? `<img src="${r.unterschrift}" style="max-height:110px;border:1px solid var(--line);border-radius:6px;background:#fff"><div class="muted">${esc(r.unterzeichner)}${r.unterschriebenAm ? ', ' + new Date(r.unterschriebenAm).toLocaleString('de-DE') : ''}</div>` : '<div class="muted">Ohne Unterschrift gespeichert.</div>'}`;
+  const foot = `<div><button class="danger" data-a="del">Löschen</button></div><div class="right">
+    <button data-a="pdf">PDF</button>
+    ${r.rechnungId ? `<button data-a="beleg">Rechnung öffnen</button>` : '<button class="primary" data-a="rechnung">In Rechnung übernehmen</button>'}</div>`;
+  const m = modal({ title: `Arbeitsbericht vom ${fmtDate(r.datum)}`, body, foot, wide: true });
+  const on = (a, fn) => { const x = $(`[data-a="${a}"]`, m.el); if (x) x.addEventListener('click', fn); };
+  on('pdf', () => window.api.savePdf(formularHtml('Arbeitsbericht', p, [['Datum', fmtDate(r.datum)], ['Mitarbeiter', r.mitarbeiter], ['Arbeitszeit', qtyFmt.format(r.stunden) + ' Std']], `
+    <h2>Ausgeführte Arbeiten</h2><div class="box">${esc(r.arbeiten)}</div>
+    <h2>Verwendetes Material</h2>
+    ${mat.length ? `<table><thead><tr><th class="r" style="width:20mm">Menge</th><th style="width:20mm">Einheit</th><th>Material</th></tr></thead><tbody>${mat.map(x => `<tr><td class="r">${qtyFmt.format(x.menge)}</td><td>${esc(x.einheit)}</td><td>${esc(x.text)}</td></tr>`).join('')}</tbody></table>` : '<div class="box">keines</div>'}
+    <div class="sig"><div>${r.unterschrift ? `<img src="${r.unterschrift}">` : '<div style="height:22mm"></div>'}<div class="linie">Unterschrift Kunde${r.unterzeichner ? ': ' + esc(r.unterzeichner) : ''}${r.unterschriebenAm ? ', ' + new Date(r.unterschriebenAm).toLocaleString('de-DE') : ''}</div></div>
+      <div><div style="height:22mm"></div><div class="linie">${esc(r.mitarbeiter)}, ${esc(db.settings.firma)}</div></div></div>`), `Arbeitsbericht_${r.datum}_${(p?.nummer || '').replace(/[^\w-]/g, '')}.pdf`));
+  on('del', () => { if (confirm('Arbeitsbericht löschen?')) { remove('berichte', r.id); m.close(); if (p) openProjekt(p.id); } });
+  on('beleg', () => { m.close(); openBeleg(r.rechnungId); });
+  on('rechnung', () => {
+    const s = db.settings;
+    const positionen = [{ id: uid(), art: 'Text', bezeichnung: `Arbeitsbericht vom ${fmtDate(r.datum)}` }];
+    if (r.stunden) positionen.push({ id: uid(), art: 'Lohn', bezeichnung: `Arbeitszeit ${r.mitarbeiter}\n${r.arbeiten}`, menge: r.stunden, einheit: 'Std', preis: s.stundensatz, mwst: s.mwst });
+    for (const x of mat) {
+      const a = findeArtikel(x.text);
+      positionen.push({ id: uid(), art: 'Material', bezeichnung: a ? a.bezeichnung : x.text, menge: x.menge, einheit: a ? a.einheit : x.einheit, preis: a ? a.preis : 0, mwst: a ? a.mwst : s.mwst, artikelId: a?.id });
+    }
+    m.close();
+    openBeleg(null, { typ: 'rechnung', projektId: r.projektId, kundeId: p?.kundeId || '', betreff: p?.titel || '', leistungVon: r.datum, leistungBis: r.datum, positionen, berichtId: r.id });
+  });
+}
+
+function openAufmass(id, projektId) {
+  const vorhanden = id ? byId('aufmasse', id) : null;
+  const a = vorhanden ? clone(vorhanden) : { id: uid(), projektId, datum: todayIso(), titel: '', notiz: '', mitarbeiter: 'Büro', zeilen: [] };
+  if (!a.zeilen.length) a.zeilen.push({ bezeichnung: '', ort: '', anzahl: '', l: '', b: '', h: '', abzug: false });
+  const p = projektById(a.projektId);
+  const body = `
+    <div class="form" style="margin-bottom:12px">
+      <div class="f-4"><label>Titel</label><input id="am-titel" value="${esc(a.titel)}" placeholder="z. B. Bad OG"></div>
+      <div class="f-2"><label>Datum</label><input id="am-datum" type="date" value="${esc(a.datum)}"></div>
+    </div>
+    <div class="table-wrap"><table class="pos-table"><thead><tr><th>Bezeichnung</th><th style="width:110px">Ort</th><th class="num" style="width:70px">Anzahl</th><th class="num" style="width:80px">Länge m</th><th class="num" style="width:80px">Breite m</th><th class="num" style="width:80px">Höhe m</th><th style="width:60px">Abzug</th><th class="num" style="width:110px">Menge</th><th style="width:36px"></th></tr></thead>
+      <tbody id="am-body"></tbody></table></div>
+    <div class="toolbar" style="margin-top:8px"><button data-a="plus">+ Zeile</button></div>
+    <div class="section-title">Summen für das Angebot</div><div id="am-summen"></div>
+    <div class="form" style="margin-top:10px"><div class="f-6"><label>Notiz</label><textarea id="am-notiz" rows="2">${esc(a.notiz)}</textarea></div></div>`;
+  const foot = `<div>${vorhanden ? '<button class="danger" data-a="del">Löschen</button>' : ''}</div><div class="right">
+    <button data-a="pdf">PDF</button><button data-a="angebot">${a.angebotId ? 'Angebot öffnen' : 'Angebot erstellen'}</button><button class="primary" data-a="save">Speichern</button></div>`;
+  const m = modal({ title: `Aufmaß${p ? ' · ' + p.titel : ''}`, body, foot, wide: true });
+  const tb = $('#am-body', m.el);
+  const zeilen = () => {
+    tb.innerHTML = a.zeilen.map((z, i) => `<tr data-i="${i}">
+      <td><input data-f="bezeichnung" value="${esc(z.bezeichnung)}" placeholder="z. B. Wandfliesen"></td>
+      <td><input data-f="ort" value="${esc(z.ort)}"></td>
+      ${['anzahl', 'l', 'b', 'h'].map(f => `<td><input data-f="${f}" value="${esc(z[f])}" style="text-align:right"></td>`).join('')}
+      <td style="text-align:center"><input type="checkbox" data-f="abzug" ${z.abzug ? 'checked' : ''} style="width:auto"></td>
+      <td class="num" data-erg style="padding-top:11px"></td>
+      <td><button class="small danger" data-rm>×</button></td></tr>`).join('');
+    rechnen();
+  };
+  const rechnen = () => {
+    $$('tr[data-i]', tb).forEach(tr => { const r = aufmassZeile(a.zeilen[tr.dataset.i]); $('[data-erg]', tr).textContent = `${qtyFmt.format(r.menge)} ${r.einheit}`; });
+    const sum = aufmassSummen(a.zeilen);
+    $('#am-summen', m.el).innerHTML = sum.length ? `<div class="table-wrap"><table><thead><tr><th>Bezeichnung</th><th class="num">Menge</th><th>Einheit</th><th>Katalog</th></tr></thead><tbody>
+      ${sum.map(x => { const k = findeArtikel(x.bezeichnung); return `<tr><td>${esc(x.bezeichnung)}<br><span class="muted">${esc(x.formeln.join(' + '))}</span></td><td class="num">${qtyFmt.format(x.menge)}</td><td>${esc(x.einheit)}</td><td>${k ? esc(k.nummer) + ' · ' + eur(k.preis) : '<span class="muted">nicht gefunden, Preis im Angebot eintragen</span>'}</td></tr>`; }).join('')}
+    </tbody></table></div>` : '<div class="muted">Noch keine Zeilen.</div>';
+  };
+  tb.addEventListener('input', e => {
+    const f = e.target.dataset.f; if (!f) return;
+    a.zeilen[e.target.closest('tr').dataset.i][f] = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
+    rechnen();
+  });
+  tb.addEventListener('click', e => { if (e.target.hasAttribute('data-rm')) { a.zeilen.splice(Number(e.target.closest('tr').dataset.i), 1); zeilen(); } });
+  const on = (x, fn) => { const el = $(`[data-a="${x}"]`, m.el); if (el) el.addEventListener('click', fn); };
+  on('plus', () => { a.zeilen.push({ bezeichnung: '', ort: a.zeilen.at(-1)?.ort || '', anzahl: '', l: '', b: '', h: '', abzug: false }); zeilen(); $$('input[data-f="bezeichnung"]', tb).pop().focus(); });
+  const sichern = () => {
+    a.titel = $('#am-titel', m.el).value.trim() || 'Aufmaß';
+    a.datum = $('#am-datum', m.el).value || todayIso();
+    a.notiz = $('#am-notiz', m.el).value.trim();
+    a.zeilen = a.zeilen.filter(z => String(z.bezeichnung || '').trim());
+    a.zeilen.forEach(z => { const r = aufmassZeile(z); z.menge = r.menge; z.einheit = r.einheit; });
+    if (!a.zeilen.length) { alert('Bitte mindestens eine Zeile mit Bezeichnung eintragen.'); return false; }
+    upsert('aufmasse', a);
+    return true;
+  };
+  on('save', () => { if (sichern()) { toast('Aufmaß gespeichert'); m.close(); if (p) openProjekt(p.id); } });
+  on('del', () => { if (confirm('Aufmaß löschen?')) { remove('aufmasse', a.id); m.close(); if (p) openProjekt(p.id); } });
+  on('pdf', () => {
+    if (!sichern()) return;
+    const sum = aufmassSummen(a.zeilen);
+    window.api.savePdf(formularHtml('Aufmaß' + (a.titel ? ': ' + a.titel : ''), p, [['Datum', fmtDate(a.datum)], ['Aufgenommen von', a.mitarbeiter]], `
+      <table><thead><tr><th>Bezeichnung</th><th>Ort</th><th>Rechnung</th><th class="r">Menge</th><th>Einheit</th></tr></thead><tbody>
+      ${a.zeilen.map(z => { const r = aufmassZeile(z); return `<tr><td>${esc(z.bezeichnung)}</td><td>${esc(z.ort)}</td><td>${z.abzug ? 'abzgl. ' : ''}${esc(r.formel)}</td><td class="r">${qtyFmt.format(r.menge)}</td><td>${esc(r.einheit)}</td></tr>`; }).join('')}
+      </tbody></table>
+      <h2>Summen</h2><table><tbody>${sum.map(x => `<tr><td>${esc(x.bezeichnung)}</td><td class="r">${qtyFmt.format(x.menge)}</td><td style="width:20mm">${esc(x.einheit)}</td></tr>`).join('')}</tbody></table>
+      ${a.notiz ? `<h2>Notiz</h2><div class="box">${esc(a.notiz)}</div>` : ''}`), `Aufmass_${a.datum}_${(p?.nummer || '').replace(/[^\w-]/g, '')}.pdf`);
+  });
+  on('angebot', () => {
+    if (a.angebotId && byId('belege', a.angebotId)) { m.close(); openBeleg(a.angebotId); return; }
+    if (!sichern()) return;
+    const s = db.settings;
+    const positionen = [{ id: uid(), art: 'Text', bezeichnung: `Nach Aufmaß vom ${fmtDate(a.datum)}${a.titel ? ' (' + a.titel + ')' : ''}` }];
+    for (const x of aufmassSummen(a.zeilen)) {
+      const k = findeArtikel(x.bezeichnung);
+      positionen.push({ id: uid(), art: k ? k.typ : 'Lohn', bezeichnung: (k ? k.bezeichnung : x.bezeichnung) + '\nAufmaß: ' + x.formeln.join(' + '), menge: x.menge, einheit: x.einheit, preis: k ? k.preis : 0, mwst: k ? k.mwst : s.mwst, artikelId: k?.id });
+    }
+    m.close();
+    openBeleg(null, { typ: 'angebot', projektId: a.projektId, kundeId: p?.kundeId || '', betreff: p?.titel || '', positionen, aufmassId: a.id });
+  });
+  zeilen();
+}
+
+/* =========================================================
+   Plantafel: Mitarbeiter × Tage, Projekte per Ziehen einplanen
+   ========================================================= */
+function renderPlantafel() {
+  actions([
+    { label: 'Vorige Woche', onClick: () => { state.weekStart = addDays(state.weekStart, -7); renderPlantafel(); } },
+    { label: 'Heute', onClick: () => { state.weekStart = mondayOf(todayIso()); renderPlantafel(); } },
+    { label: 'Nächste Woche', onClick: () => { state.weekStart = addDays(state.weekStart, 7); renderPlantafel(); } }
+  ]);
+  const tage = [...Array(state.plantafelTage || 6)].map((_, i) => addDays(state.weekStart, i));
+  const leute = [...mitarbeiterOptions(), ''];
+  const projekte = db.projekte.filter(p => ['Anfrage', 'Geplant', 'In Arbeit'].includes(p.status)).sort((a, b) => a.titel.localeCompare(b.titel));
+  const minuten = t => { const [h, m] = String(t || '0:0').split(':').map(Number); return h * 60 + (m || 0); };
+  const ueberschneidung = (liste, t) => liste.some(x => x !== t && x.von && t.von && minuten(x.von) < minuten(t.bis || '23:59') && minuten(t.von) < minuten(x.bis || '23:59'));
+  $('#view').innerHTML = `
+    <div class="toolbar"><b style="font-size:15px">KW ${isoWeek(state.weekStart)} · ${fmtDate(tage[0])} bis ${fmtDate(tage.at(-1))}</b>
+      <label class="check" style="margin-left:auto;font-size:13px;color:var(--ink)"><input type="checkbox" id="pt-so" ${state.plantafelTage === 7 ? 'checked' : ''} style="width:auto"> Sonntag zeigen</label></div>
+    <div class="plan">
+      <div class="plan-projekte">
+        <div class="section-title" style="margin-top:0">Projekte</div>
+        <div class="muted" style="font-size:12px;margin-bottom:8px">In ein Feld ziehen, um einen Einsatz zu planen.</div>
+        ${projekte.map(p => `<div class="plan-projekt" draggable="true" data-projekt="${p.id}"><b>${esc(p.titel)}</b><span>${esc(kundeName(kundeById(p.kundeId)))}</span>${badge(p.status)}</div>`).join('') || '<div class="muted">Keine aktiven Projekte.</div>'}
+      </div>
+      <div class="plan-tafel" style="grid-template-columns: 150px repeat(${tage.length}, 1fr)">
+        <div class="plan-kopf"></div>
+        ${tage.map((d, i) => `<div class="plan-kopf ${d === todayIso() ? 'heute' : ''}">${WOCHENTAGE[i]} <b>${d.slice(8)}.${d.slice(5, 7)}.</b></div>`).join('')}
+        ${leute.map(ma => `
+          <div class="plan-name">${ma ? esc(ma) : '<span class="muted">Ohne Zuordnung</span>'}<span class="muted">${qtyFmt.format(round2(db.termine.filter(t => (t.mitarbeiter || '') === ma && tage.includes(t.datum)).reduce((s, t) => s + (t.von && t.bis ? (minuten(t.bis) - minuten(t.von)) / 60 : 0), 0)))} Std</span></div>
+          ${tage.map(d => {
+            const liste = db.termine.filter(t => t.datum === d && (t.mitarbeiter || '') === ma).sort((a, b) => (a.von || '').localeCompare(b.von || ''));
+            return `<div class="plan-zelle ${d === todayIso() ? 'heute' : ''}" data-tag="${d}" data-ma="${esc(ma)}">
+              ${liste.map(t => `<div class="plan-einsatz ${ueberschneidung(liste, t) ? 'konflikt' : ''}" draggable="true" data-termin="${t.id}" title="${esc(t.titel)}">
+                <b>${esc(t.von || '')}${t.bis ? ' bis ' + esc(t.bis) : ''}</b>${esc(t.titel)}${t.projektId && projektById(t.projektId)?.titel !== t.titel ? `<span>${esc(projektById(t.projektId)?.titel || '')}</span>` : ''}</div>`).join('')}
+            </div>`;
+          }).join('')}`).join('')}
+      </div>
+    </div>
+    <p class="muted" style="font-size:12px">Einsätze lassen sich in ein anderes Feld ziehen. Mit gedrückter Strg-Taste entsteht eine Kopie, zum Beispiel für mehrere Tage. Rot markiert: zeitliche Überschneidung beim selben Mitarbeiter.</p>`;
+  $('#pt-so').addEventListener('change', e => { state.plantafelTage = e.target.checked ? 7 : 6; renderPlantafel(); });
+  $$('[draggable]').forEach(el => el.addEventListener('dragstart', e => {
+    e.dataTransfer.setData('text/plain', JSON.stringify(el.dataset.termin ? { termin: el.dataset.termin } : { projekt: el.dataset.projekt }));
+    e.dataTransfer.effectAllowed = 'copyMove';
+  }));
+  $$('.plan-zelle').forEach(z => {
+    z.addEventListener('dragover', e => { e.preventDefault(); z.classList.add('ziel'); e.dataTransfer.dropEffect = e.ctrlKey ? 'copy' : 'move'; });
+    z.addEventListener('dragleave', () => z.classList.remove('ziel'));
+    z.addEventListener('drop', e => {
+      e.preventDefault();
+      z.classList.remove('ziel');
+      let d;
+      try { d = JSON.parse(e.dataTransfer.getData('text/plain')); } catch { return; }
+      const datum = z.dataset.tag;
+      const ma = z.dataset.ma;
+      if (d.projekt) {
+        const p = projektById(d.projekt);
+        upsert('termine', { id: uid(), titel: p.titel, datum, von: '07:00', bis: '16:00', projektId: p.id, mitarbeiter: ma, ort: '', notiz: '' });
+        if (p.status === 'Anfrage') { p.status = 'Geplant'; upsert('projekte', p); }
+        toast(`${p.titel} am ${fmtDate(datum)} eingeplant`);
+      } else if (d.termin) {
+        const t = byId('termine', d.termin);
+        if (!t) return;
+        if (e.ctrlKey) upsert('termine', { ...clone(t), id: uid(), datum, mitarbeiter: ma });
+        else upsert('termine', { ...t, datum, mitarbeiter: ma });
+      }
+      renderPlantafel();
+    });
+  });
+  $$('.plan-einsatz').forEach(el => el.addEventListener('click', () => editTermin(byId('termine', el.dataset.termin), {}, renderPlantafel)));
+  $$('.plan-zelle').forEach(z => z.addEventListener('dblclick', e => { if (e.target === z) editTermin(null, { datum: z.dataset.tag, mitarbeiter: z.dataset.ma }, renderPlantafel); }));
 }
 
 /* =========================================================
@@ -1427,6 +1828,18 @@ function renderEinstellungen() {
         ${[['angebotEinleitung', 'Angebot Einleitung'], ['angebotSchluss', 'Angebot Schluss'], ['rechnungEinleitung', 'Rechnung Einleitung'], ['rechnungSchluss', 'Rechnung Schluss ({FAELLIG} = Fälligkeit)']]
           .map(([k, l]) => `<div class="f-6"><label>${l}</label><textarea data-t="${k}" rows="3">${esc(s.texte[k])}</textarea></div>`).join('')}
       </div></div>
+      <div class="card"><h3>Mahnwesen</h3>
+        <div class="form" id="set-mahn">
+          ${fieldHtml({ key: 'frist', label: 'Zahlungsfrist je Stufe (Tage)', type: 'number', span: 2 }, s.mahnung.frist)}
+          ${fieldHtml({ key: 'gebuehr1', label: 'Gebühr Erinnerung €', type: 'number', span: 2 }, s.mahnung.gebuehr1)}
+          ${fieldHtml({ key: 'gebuehr2', label: 'Gebühr Mahnung €', type: 'number', span: 2 }, s.mahnung.gebuehr2)}
+          ${fieldHtml({ key: 'gebuehr3', label: 'Gebühr letzte Mahnung €', type: 'number', span: 2 }, s.mahnung.gebuehr3)}
+          ${fieldHtml({ key: 'text1', label: 'Text Zahlungserinnerung', type: 'textarea', rows: 3 }, s.mahnung.text1)}
+          ${fieldHtml({ key: 'text2', label: 'Text Mahnung', type: 'textarea', rows: 3 }, s.mahnung.text2)}
+          ${fieldHtml({ key: 'text3', label: 'Text letzte Mahnung', type: 'textarea', rows: 3 }, s.mahnung.text3)}
+        </div>
+        <p class="muted" style="font-size:12px">Platzhalter: {NUMMER}, {DATUM}, {BETRAG}, {FAELLIG}, {FRIST}. Mahngebühren dürfen nur tatsächliche Kosten wie Porto und Papier abdecken.</p>
+      </div>
       <div class="card"><h3>Datensicherung</h3>
         <p class="muted">Werkbank legt täglich eine automatische Sicherung im Datenordner an (30 Tage). Exportiere zusätzlich regelmäßig eine Sicherung auf einen USB-Stick oder in deine Cloud.</p>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -1511,6 +1924,7 @@ function saveEinstellungen() {
   });
   $$('[data-t]').forEach(t => { s.texte[t.dataset.t] = t.value; });
   $$('[data-dv]').forEach(i => { s.datev[i.dataset.dv] = i.value.trim(); });
+  readFields($('#set-mahn'), s.mahnung);
   const pins = {};
   let pinFehler = false;
   $$('[data-pin]').forEach(i => {

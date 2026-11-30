@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('api', {
   exportBackup: data => ipcRenderer.invoke('backup:export', data),
   importBackup: () => ipcRenderer.invoke('backup:import'),
   pickImage: () => ipcRenderer.invoke('file:pickImage'),
+  openBinary: filters => ipcRenderer.invoke('file:openBinary', filters),
   saveText: (content, fileName, ext, encoding) => ipcRenderer.invoke('file:saveText', { content, fileName, ext, encoding }),
   openDataFolder: () => ipcRenderer.invoke('shell:openData'),
   fotosGet: fotos => ipcRenderer.invoke('fotos:get', fotos),

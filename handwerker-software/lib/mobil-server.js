@@ -4,7 +4,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { stundenAus } = require('../src/core.js');
+const { stundenAus, aufmassZeile } = require('../src/core.js');
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml', '.json': 'application/manifest+json' };
 const uid = () => Date.now().toString(36) + crypto.randomBytes(4).toString('hex');
@@ -72,7 +72,9 @@ function createMobilServer({ store, staticDir, tokens, saveTokens, notify, apkPa
           id: p.id, nummer: p.nummer, titel: p.titel, status: p.status, notizen: p.notizen || '',
           kunde: kundeName(k), telefon: k.mobil || k.telefon || '',
           adresse: p.baustelle || [k.strasse, [k.plz, k.ort].filter(Boolean).join(' ')].filter(Boolean).join(', '),
-          fotos: (db.fotos || []).filter(f => f.projektId === p.id).length
+          fotos: (db.fotos || []).filter(f => f.projektId === p.id).length,
+          berichte: (db.berichte || []).filter(b => b.projektId === p.id).map(b => ({ id: b.id, datum: b.datum, mitarbeiter: b.mitarbeiter, arbeiten: b.arbeiten, unterzeichner: b.unterzeichner })),
+          aufmasse: (db.aufmasse || []).filter(a => a.projektId === p.id).map(a => ({ id: a.id, datum: a.datum, titel: a.titel, zeilen: (a.zeilen || []).length }))
         };
       }).sort((a, b) => a.titel.localeCompare(b.titel));
     const termine = db.termine
@@ -278,6 +280,33 @@ function createMobilServer({ store, staticDir, tokens, saveTokens, notify, apkPa
         db.fotos = db.fotos || [];
         if (!db.fotos.some(f => f.id === op.id)) {
           db.fotos.push({ id: op.id, projektId: op.projektId, datei, mitarbeiter: name, datum: datumOk(op.datum) ? op.datum : today(), notiz: text(op.notiz, 500), _ts: Date.now() });
+        }
+        return;
+      }
+      case 'bericht': {
+        if (!db.projekte.some(x => x.id === op.projektId)) throw new Error('Projekt nicht gefunden');
+        if (!text(op.arbeiten, 4000).trim()) throw new Error('Bericht ohne Arbeiten');
+        const sig = /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(op.unterschrift || '') && op.unterschrift.length < 400000 ? op.unterschrift : '';
+        db.berichte = db.berichte || [];
+        if (!db.berichte.some(b => b.id === op.id)) {
+          db.berichte.push({
+            id: op.id, projektId: op.projektId, mitarbeiter: name, datum: datumOk(op.datum) ? op.datum : today(),
+            arbeiten: text(op.arbeiten, 4000), material: text(op.material, 4000), stunden: Math.max(0, Number(op.stunden) || 0),
+            unterzeichner: text(op.unterzeichner, 120), unterschrift: sig, unterschriebenAm: op.unterschriebenAm || null, _ts: Date.now()
+          });
+        }
+        return;
+      }
+      case 'aufmass': {
+        if (!db.projekte.some(x => x.id === op.projektId)) throw new Error('Projekt nicht gefunden');
+        const zeilen = (Array.isArray(op.zeilen) ? op.zeilen : []).slice(0, 300).map(z => ({
+          bezeichnung: text(z.bezeichnung, 200), ort: text(z.ort, 80), anzahl: text(z.anzahl, 12), l: text(z.l, 12), b: text(z.b, 12), h: text(z.h, 12), abzug: !!z.abzug
+        })).filter(z => z.bezeichnung.trim());
+        if (!zeilen.length) throw new Error('Aufmaß ohne Zeilen');
+        zeilen.forEach(z => { const r = aufmassZeile(z); z.menge = r.menge; z.einheit = r.einheit; });
+        db.aufmasse = db.aufmasse || [];
+        if (!db.aufmasse.some(a => a.id === op.id)) {
+          db.aufmasse.push({ id: op.id, projektId: op.projektId, mitarbeiter: name, datum: datumOk(op.datum) ? op.datum : today(), titel: text(op.titel, 120) || 'Aufmaß', notiz: text(op.notiz, 2000), zeilen, _ts: Date.now() });
         }
         return;
       }

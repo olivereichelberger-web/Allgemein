@@ -45,3 +45,13 @@ textarea { min-height: 70px; resize: vertical; }
 .status.laeuft .dot { background: var(--accent); animation: puls 1s infinite alternate; }
 @keyframes puls { from { opacity: 1; } to { opacity: .3; } }
 .badge.warn { background: #fdf3df; color: #8a5a10; }
+.sig { width: 100%; height: 180px; border: 1.5px dashed #b9c0cb; border-radius: 8px; background: #fff; touch-action: none; display: block; }
+.am { border-bottom: 1px solid var(--line); padding-bottom: 10px; margin-bottom: 10px; }
+.am:last-child { border-bottom: none; margin-bottom: 0; }
+.am-masse > div { min-width: 0; }
+.am-masse input { padding: 10px 8px; }
+.am-fuss { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+.am-fuss .am-erg { margin-left: auto; white-space: nowrap; }
+.am-fuss .btn.small { margin: 0; }
+.chk { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--ink); font-size: 14px; }
+.chk input { width: auto; }

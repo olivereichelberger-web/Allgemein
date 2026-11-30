@@ -74,7 +74,7 @@
      Jeder Datensatz trägt _ts (Zeitpunkt der letzten Änderung). Der neuere gewinnt.
      Gelöschte Datensätze stehen mit Zeitpunkt in "geloescht". Zähler der Nummernkreise
      laufen nie rückwärts, damit keine Rechnungsnummer doppelt entsteht. */
-  const SAMMLUNGEN = ['kunden', 'projekte', 'artikel', 'belege', 'zeiten', 'termine', 'stempel', 'fotos', 'mobilSync'];
+  const SAMMLUNGEN = ['kunden', 'projekte', 'artikel', 'belege', 'zeiten', 'termine', 'stempel', 'fotos', 'mobilSync', 'berichte', 'aufmasse'];
   function mergeDb(a, b) {
     if (!a) return b;
     if (!b) return a;
@@ -115,5 +115,42 @@
     return round2(Math.max(0, diff - num(pause)) / 60);
   }
 
-  return { round2, num, calc, posSumme, einheitCode, mergeDb, SAMMLUNGEN, stundenAus };
+  /* Aufmaß: Menge = Anzahl × Länge × Breite × Höhe (nur ausgefüllte Maße).
+     Die Einheit folgt aus der Zahl der Maße: keins = Stk, eins = m, zwei = m², drei = m³. */
+  function aufmassZeile(z) {
+    const masse = [z.l, z.b, z.h].map(num).filter(v => v > 0);
+    const anzahl = String(z.anzahl ?? '').trim() === '' ? 1 : num(z.anzahl);
+    const menge = Math.round(masse.reduce((m, v) => m * v, anzahl) * 1000) / 1000;
+    const einheit = ['Stk', 'm', 'm²', 'm³'][masse.length];
+    const formel = [anzahl !== 1 || !masse.length ? String(anzahl).replace('.', ',') : null, ...masse.map(v => String(v).replace('.', ','))].filter(Boolean).join(' × ');
+    return { menge: z.abzug ? -menge : menge, einheit, formel };
+  }
+  /* Fasst gleiche Bezeichnungen zusammen (Abzüge werden verrechnet) */
+  function aufmassSummen(zeilen) {
+    const map = new Map();
+    for (const z of zeilen || []) {
+      if (!String(z.bezeichnung || '').trim()) continue;
+      const r = aufmassZeile(z);
+      const key = z.bezeichnung.trim().toLowerCase() + '|' + r.einheit;
+      const e = map.get(key) || { bezeichnung: z.bezeichnung.trim(), einheit: r.einheit, menge: 0, formeln: [] };
+      e.menge = Math.round((e.menge + r.menge) * 1000) / 1000;
+      e.formeln.push((z.abzug ? 'abzgl. ' : '') + r.formel + (z.ort ? ` (${z.ort})` : ''));
+      map.set(key, e);
+    }
+    return [...map.values()];
+  }
+
+  /* Mahnwesen: Stufe 1 Zahlungserinnerung, 2 Mahnung, 3 Letzte Mahnung */
+  const MAHNSTUFEN = ['', 'Zahlungserinnerung', 'Mahnung', 'Letzte Mahnung'];
+  function naechsteMahnstufe(b) {
+    const n = (b.mahnungen || []).length;
+    return n >= 3 ? 0 : n + 1;
+  }
+  function mahnSumme(b, gebuehren) {
+    const offen = calc(b).brutto;
+    const geb = (b.mahnungen || []).reduce((s, m) => s + num(m.gebuehr), 0) + num(gebuehren || 0);
+    return { offen: round2(offen), gebuehren: round2(geb), gesamt: round2(offen + geb) };
+  }
+
+  return { round2, num, calc, posSumme, einheitCode, mergeDb, SAMMLUNGEN, stundenAus, aufmassZeile, aufmassSummen, MAHNSTUFEN, naechsteMahnstufe, mahnSumme };
 });

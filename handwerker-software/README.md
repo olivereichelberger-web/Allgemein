@@ -12,6 +12,10 @@ Büro
 - Katalog für Leistungen und Material mit Einkaufspreis, Verkaufspreis und Aufschlag
 - Projekte mit Baustelle, Notizen, Belegen, Zeiten, Fotos und Terminen
 - Wochenkalender mit Filter je Mitarbeiter
+- Plantafel: Mitarbeiter und Tage im Raster, Projekte per Ziehen und Ablegen einplanen, Überschneidungen rot markiert
+- Arbeitsberichte und Aufmaße aus der App in der Projektakte, als PDF, Bericht direkt in eine Rechnung, Aufmaß direkt in ein Angebot
+- Mahnwesen in drei Stufen (Zahlungserinnerung, Mahnung, letzte Mahnung) mit Mahnliste, Fristen und Gebühren
+- Import von Großhändler-Katalogen im Format Datanorm 4 mit Rabatt und Aufschlag, schnelle Artikelsuche auch bei großen Katalogen
 - Zeiterfassung mit Pausen und Monatsauswertung, offene Stunden per Klick in eine Rechnung
 - Angebote, per Klick in eine Rechnung umwandeln
 - Rechnungen, Abschlags- und Schlussrechnungen, Festschreiben, Storno mit Gutschrift, Zahlungserinnerung
@@ -44,6 +48,8 @@ Mobile App für die Baustelle
 - Stempeluhr, Zeit nachtragen, eigene Termine, Stundenübersicht
 - Projekte mit Adresse, Navigation, Anruf beim Kunden
 - Fotos und Notizen direkt ins Projekt
+- Arbeitsbericht mit Unterschrift des Kunden auf dem Handy
+- Aufmaß mit Länge, Breite, Höhe und Abzügen, Mengen rechnet die App
 
 Datensicherheit
 - Tägliche automatische Sicherung im Datenordner (30 Tage)

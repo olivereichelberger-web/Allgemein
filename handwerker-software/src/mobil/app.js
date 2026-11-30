@@ -61,6 +61,7 @@ let ops = [];                                 // Kopie der Warteschlange für di
 let sync = { laeuft: false, online: null, zuletzt: ls.get('wb_sync', null), fehler: '' };
 let tab = 'heute';
 let projektOffen = null;
+let unteransicht = null; // 'bericht' oder 'aufmass' innerhalb eines Projekts
 let timerInt = null;
 let seq = Date.now();
 
@@ -190,6 +191,8 @@ function ansicht() {
     const p = d.projekte.find(x => x.id === o.projektId);
     if (p && o.typ === 'notiz') p.notizen = `${p.notizen ? p.notizen + '\n' : ''}[${fmtDate(o.datum)} ${cfg.name}] ${o.text}  (wartet)`;
     if (p && o.typ === 'foto') { p.fotos = (p.fotos || 0) + 1; p.fotosWarten = (p.fotosWarten || 0) + 1; }
+    if (p && o.typ === 'bericht') (p.berichte = p.berichte || []).unshift({ id: o.id, datum: o.datum, mitarbeiter: cfg.name, arbeiten: o.arbeiten, unterzeichner: o.unterzeichner, wartet: true });
+    if (p && o.typ === 'aufmass') (p.aufmasse = p.aufmasse || []).unshift({ id: o.id, datum: o.datum, titel: o.titel, zeilen: o.zeilen.length, wartet: true });
   }
   d.zeiten.sort((a, b) => (b.datum + b.von).localeCompare(a.datum + a.von));
   return d;
@@ -297,6 +300,8 @@ function render() {
   kopf(d.firma, cfg.name);
   zeigeStatus();
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
+  if (projektOffen && unteransicht === 'bericht') return renderBericht(d, projektOffen);
+  if (projektOffen && unteransicht === 'aufmass') return renderAufmass(d, projektOffen);
   if (projektOffen) return renderProjekt(d, projektOffen);
   if (tab === 'heute') renderHeute(d);
   if (tab === 'projekte') renderProjekte(d);
@@ -415,6 +420,11 @@ function renderProjekt(d, id) {
       ${p.telefon ? `<a class="btn small" href="tel:${esc(p.telefon.replace(/[^\d+]/g, ''))}">Anrufen</a>` : ''}
     </div>
     <div class="card">
+      <h3>Bericht und Aufmaß</h3>
+      <div class="row"><button class="btn primary" id="zuBericht" style="margin-top:6px">Arbeitsbericht</button><button class="btn" id="zuAufmass" style="margin-top:6px">Aufmaß</button></div>
+      <div id="formliste" class="list"></div>
+    </div>
+    <div class="card">
       <h3>Foto aufnehmen</h3>
       <input id="foto" type="file" accept="image/*" capture="environment">
       <label>Notiz zum Foto</label><input id="fnotiz" placeholder="optional" value="${esc(alt.fnotiz)}">
@@ -428,6 +438,8 @@ function renderProjekt(d, id) {
       <button class="btn" id="nsend">Notiz speichern</button>
     </div>`;
   aktualisiereProjektZahlen(p);
+  $('#zuBericht').onclick = () => { unteransicht = 'bericht'; delete $('#app').dataset.projekt; render(); window.scrollTo(0, 0); };
+  $('#zuAufmass').onclick = () => { unteransicht = 'aufmass'; delete $('#app').dataset.projekt; render(); window.scrollTo(0, 0); };
   $('#back').onclick = () => { projektOffen = null; delete $('#app').dataset.projekt; render(); };
   $('#nsend').onclick = async () => {
     const text = $('#notiz').value.trim();
@@ -460,6 +472,178 @@ function aktualisiereProjektZahlen(p) {
   if (f) f.textContent = `${p.fotos || 0} Fotos im Projekt${p.fotosWarten ? `, davon ${p.fotosWarten} noch auf dem Handy` : ''}`;
   const n = $('#notes');
   if (n) n.innerHTML = esc(p.notizen) || '<span class="muted">Noch keine Notizen.</span>';
+  const fl = $('#formliste');
+  if (fl) {
+    const eintraege = [
+      ...(p.berichte || []).map(b => ({ datum: b.datum, text: `Arbeitsbericht ${esc(b.mitarbeiter || '')}${b.unterzeichner ? ', unterschrieben von ' + esc(b.unterzeichner) : ''}`, wartet: b.wartet })),
+      ...(p.aufmasse || []).map(a => ({ datum: a.datum, text: `Aufmaß "${esc(a.titel)}", ${a.zeilen} Zeilen`, wartet: a.wartet }))
+    ].sort((a, b) => (b.datum || '').localeCompare(a.datum || ''));
+    fl.innerHTML = eintraege.map(e => `<div class="item"><div><b>${fmtDate(e.datum)}</b> ${e.text}</div>${e.wartet ? '<span class="badge warn">auf dem Handy</span>' : '<span class="badge ok">im Büro</span>'}</div>`).join('');
+  }
+}
+
+/* ---------- Arbeitsbericht mit Unterschrift ---------- */
+function renderBericht(d, id) {
+  const p = d.projekte.find(x => x.id === id);
+  if (!p) { projektOffen = null; unteransicht = null; return render(); }
+  if ($('#app').dataset.form === 'bericht-' + id) return; // Formular offen lassen, während im Hintergrund abgeglichen wird
+  const key = 'wb_entwurf_bericht_' + id;
+  const std = d.zeiten.filter(z => z.datum === heute() && z.projektId === id).reduce((s, z) => s + z.stunden, 0);
+  const e = ls.get(key, { datum: heute(), stunden: std ? String(std).replace('.', ',') : '', arbeiten: '', material: '', unterzeichner: '' });
+  $('#app').dataset.form = 'bericht-' + id;
+  $('#app').innerHTML = `<div id="bform">
+    <button class="back" id="back">‹ Zurück</button>
+    <div class="card">
+      <h3>Arbeitsbericht</h3>
+      <div class="muted">${esc(p.titel)} · ${esc(p.kunde)}</div>
+      <div class="row"><div><label>Datum</label><input id="b_datum" type="date" value="${esc(e.datum)}"></div><div><label>Stunden</label><input id="b_stunden" inputmode="decimal" value="${esc(e.stunden)}"></div></div>
+      <label>Ausgeführte Arbeiten</label><textarea id="b_arbeiten" rows="4" placeholder="z. B. Therme in Betrieb genommen, Abgasmessung durchgeführt">${esc(e.arbeiten)}</textarea>
+      <label>Verwendetes Material, eine Zeile je Teil</label><textarea id="b_material" rows="3" placeholder="2 Stk Eckventil 1/2 Zoll">${esc(e.material)}</textarea>
+    </div>
+    <div class="card">
+      <h3>Unterschrift des Kunden</h3>
+      <label>Name in Druckbuchstaben</label><input id="b_name" value="${esc(e.unterzeichner)}">
+      <label>Hier unterschreiben</label>
+      <canvas id="sig" class="sig"></canvas>
+      <button class="btn small" id="sigweg">Unterschrift löschen</button>
+      <p class="muted" style="font-size:13px">Mit der Unterschrift bestätigt der Kunde die aufgeführten Arbeiten und das Material.</p>
+      <button class="btn primary" id="b_save">Bericht speichern</button>
+    </div></div>`;
+  const merken = () => ls.set(key, { datum: $('#b_datum').value, stunden: $('#b_stunden').value, arbeiten: $('#b_arbeiten').value, material: $('#b_material').value, unterzeichner: $('#b_name').value });
+  $('#bform').addEventListener('input', merken);
+  const sig = unterschriftFeld($('#sig'));
+  $('#sigweg').onclick = () => sig.leeren();
+  const zurueck = () => { unteransicht = null; delete $('#app').dataset.form; render(); };
+  $('#back').onclick = zurueck;
+  $('#b_save').onclick = async () => {
+    const arbeiten = $('#b_arbeiten').value.trim();
+    if (!arbeiten) { toast('Bitte die ausgeführten Arbeiten eintragen.'); return; }
+    const leer = sig.leer();
+    if (!leer && !$('#b_name').value.trim()) { toast('Bitte den Namen des Kunden eintragen.'); return; }
+    if (leer && !confirm('Ohne Unterschrift speichern?')) return;
+    const op = {
+      typ: 'bericht', projektId: id, datum: $('#b_datum').value || heute(),
+      stunden: Number(String($('#b_stunden').value).replace(',', '.')) || 0,
+      arbeiten, material: $('#b_material').value.trim(), unterzeichner: $('#b_name').value.trim(),
+      unterschrift: leer ? '' : sig.bild(), unterschriebenAm: leer ? null : new Date().toISOString()
+    };
+    ls.set(key, null);
+    toast('Bericht gespeichert');
+    unteransicht = null;
+    delete $('#app').dataset.form;
+    await eintragen(op);
+  };
+}
+
+/* Zeichenfeld für die Unterschrift (Finger oder Stift) */
+function unterschriftFeld(canvas) {
+  const ratio = 2;
+  const breite = canvas.clientWidth || 300;
+  const hoehe = 180;
+  canvas.width = breite * ratio;
+  canvas.height = hoehe * ratio;
+  canvas.style.height = hoehe + 'px';
+  const ctx = canvas.getContext('2d');
+  ctx.scale(ratio, ratio);
+  ctx.lineWidth = 2.2; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#111827';
+  let zeichnet = false, striche = 0, last = null;
+  const pos = e => { const r = canvas.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+  canvas.addEventListener('pointerdown', e => { e.preventDefault(); canvas.setPointerCapture(e.pointerId); zeichnet = true; last = pos(e); ctx.beginPath(); ctx.arc(last.x, last.y, 1, 0, Math.PI * 2); ctx.fillStyle = '#111827'; ctx.fill(); striche++; });
+  canvas.addEventListener('pointermove', e => { if (!zeichnet) return; e.preventDefault(); const p = pos(e); ctx.beginPath(); ctx.moveTo(last.x, last.y); ctx.lineTo(p.x, p.y); ctx.stroke(); last = p; });
+  const ende = () => { zeichnet = false; };
+  canvas.addEventListener('pointerup', ende);
+  canvas.addEventListener('pointercancel', ende);
+  return {
+    leer: () => striche === 0,
+    leeren: () => { ctx.clearRect(0, 0, breite, hoehe); striche = 0; },
+    bild: () => {
+      // Auf weißem Grund und halber Auflösung speichern, das spart Platz
+      const c = document.createElement('canvas');
+      c.width = breite; c.height = hoehe;
+      const x = c.getContext('2d');
+      x.fillStyle = '#fff'; x.fillRect(0, 0, breite, hoehe);
+      x.drawImage(canvas, 0, 0, breite, hoehe);
+      return c.toDataURL('image/png');
+    }
+  };
+}
+
+/* ---------- Aufmaß ---------- */
+const n0 = v => { const x = Number(String(v ?? '').replace(',', '.')); return isFinite(x) ? x : 0; };
+function aufmassZeile(z) {
+  const masse = [z.l, z.b, z.h].map(n0).filter(v => v > 0);
+  const anzahl = String(z.anzahl ?? '').trim() === '' ? 1 : n0(z.anzahl);
+  const menge = Math.round(masse.reduce((m, v) => m * v, anzahl) * 1000) / 1000;
+  return { menge: z.abzug ? -menge : menge, einheit: ['Stk', 'm', 'm²', 'm³'][masse.length] };
+}
+function renderAufmass(d, id) {
+  const p = d.projekte.find(x => x.id === id);
+  if (!p) { projektOffen = null; unteransicht = null; return render(); }
+  if ($('#app').dataset.form === 'aufmass-' + id) return;
+  const key = 'wb_entwurf_aufmass_' + id;
+  const e = ls.get(key, { titel: '', notiz: '', zeilen: [{ bezeichnung: '', ort: '', anzahl: '', l: '', b: '', h: '', abzug: false }] });
+  $('#app').dataset.form = 'aufmass-' + id;
+  const zeileHtml = (z, i) => `
+    <div class="am" data-i="${i}">
+      <div class="row"><div style="flex:2"><label>Bezeichnung</label><input data-f="bezeichnung" value="${esc(z.bezeichnung)}" placeholder="z. B. Wandfliesen"></div><div><label>Ort</label><input data-f="ort" value="${esc(z.ort)}" placeholder="Bad"></div></div>
+      <div class="row am-masse">
+        <div><label>Anzahl</label><input data-f="anzahl" inputmode="decimal" value="${esc(z.anzahl)}" placeholder="1"></div>
+        <div><label>Länge m</label><input data-f="l" inputmode="decimal" value="${esc(z.l)}"></div>
+        <div><label>Breite m</label><input data-f="b" inputmode="decimal" value="${esc(z.b)}"></div>
+        <div><label>Höhe m</label><input data-f="h" inputmode="decimal" value="${esc(z.h)}"></div>
+      </div>
+      <div class="am-fuss"><label class="chk"><input type="checkbox" data-f="abzug" ${z.abzug ? 'checked' : ''}> Abzug (Tür, Fenster)</label><b class="am-erg"></b><button class="btn small" data-weg>Entfernen</button></div>
+    </div>`;
+  const zeichnen = () => {
+    $('#app').innerHTML = `<div id="aform">
+      <button class="back" id="back">‹ Zurück</button>
+      <div class="card">
+        <h3>Aufmaß</h3>
+        <div class="muted">${esc(p.titel)} · ${esc(p.kunde)}</div>
+        <label>Titel</label><input id="a_titel" value="${esc(e.titel)}" placeholder="z. B. Bad OG">
+      </div>
+      <div class="card" id="zeilen">${e.zeilen.map(zeileHtml).join('')}</div>
+      <button class="btn" id="a_plus" style="margin:0 0 12px">+ Zeile</button>
+      <div class="card"><h3>Summen</h3><div id="a_summen" class="list"></div>
+        <label>Notiz</label><textarea id="a_notiz" rows="2">${esc(e.notiz)}</textarea>
+        <button class="btn primary" id="a_save">Aufmaß speichern</button></div></div>`;
+    rechnen();
+    $('#back').onclick = () => { unteransicht = null; delete $('#app').dataset.form; render(); };
+    $('#a_plus').onclick = () => { lesen(); e.zeilen.push({ bezeichnung: '', ort: e.zeilen.at(-1)?.ort || '', anzahl: '', l: '', b: '', h: '', abzug: false }); ls.set(key, e); zeichnen(); const z = document.querySelectorAll('.am'); z[z.length - 1].querySelector('input').focus(); };
+    $('#zeilen').addEventListener('click', ev => { if (ev.target.hasAttribute('data-weg')) { lesen(); e.zeilen.splice(Number(ev.target.closest('.am').dataset.i), 1); if (!e.zeilen.length) e.zeilen.push({ bezeichnung: '', ort: '', anzahl: '', l: '', b: '', h: '', abzug: false }); ls.set(key, e); zeichnen(); } });
+    $('#aform').addEventListener('input', () => { lesen(); ls.set(key, e); rechnen(); });
+    $('#aform').addEventListener('change', () => { lesen(); ls.set(key, e); rechnen(); });
+    $('#a_save').onclick = async () => {
+      lesen();
+      const zeilen = e.zeilen.filter(z => z.bezeichnung.trim());
+      if (!zeilen.length) { toast('Bitte mindestens eine Zeile mit Bezeichnung eintragen.'); return; }
+      ls.set(key, null);
+      toast('Aufmaß gespeichert');
+      unteransicht = null;
+      delete $('#app').dataset.form;
+      await eintragen({ typ: 'aufmass', projektId: id, datum: heute(), titel: e.titel.trim() || 'Aufmaß', notiz: e.notiz.trim(), zeilen });
+    };
+  };
+  const lesen = () => {
+    e.titel = $('#a_titel').value; e.notiz = $('#a_notiz').value;
+    document.querySelectorAll('.am').forEach(el => {
+      const z = e.zeilen[Number(el.dataset.i)];
+      el.querySelectorAll('[data-f]').forEach(inp => { z[inp.dataset.f] = inp.type === 'checkbox' ? inp.checked : inp.value; });
+    });
+  };
+  const rechnen = () => {
+    const summen = new Map();
+    document.querySelectorAll('.am').forEach(el => {
+      const z = e.zeilen[Number(el.dataset.i)];
+      const r = aufmassZeile(z);
+      el.querySelector('.am-erg').textContent = z.bezeichnung.trim() || r.menge ? `${fmtStd(r.menge)} ${r.einheit}` : '';
+      if (!z.bezeichnung.trim()) return;
+      const k = z.bezeichnung.trim() + ' (' + r.einheit + ')';
+      summen.set(k, (summen.get(k) || 0) + r.menge);
+    });
+    $('#a_summen').innerHTML = [...summen].map(([k, v]) => `<div class="item"><span>${esc(k)}</span><b>${fmtStd(v)}</b></div>`).join('') || '<div class="muted">Noch keine Zeilen.</div>';
+  };
+  zeichnen();
 }
 
 /* Fotos vor dem Speichern verkleinern (spart Speicher und Übertragung) */
@@ -506,7 +690,9 @@ document.querySelectorAll('#tabs button').forEach(b => {
   b.onclick = () => {
     tab = b.dataset.tab;
     projektOffen = null;
+    unteransicht = null;
     delete $('#app').dataset.projekt;
+    delete $('#app').dataset.form;
     render();
     window.scrollTo(0, 0);
   };

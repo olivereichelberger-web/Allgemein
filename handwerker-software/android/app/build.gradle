@@ -11,7 +11,7 @@ android {
         targetSdkVersion rootProject.ext.targetSdkVersion
         // Versionsnummer kommt aus dem Build (GitHub-Laufnummer), damit Updates sich installieren lassen
         versionCode werkbankVersion
-        versionName "1.2.${werkbankVersion}"
+        versionName "1.3.${werkbankVersion}"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
