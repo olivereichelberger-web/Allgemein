@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Werkbank</string>
+    <string name="title_activity_main">Werkbank</string>
+    <string name="package_name">de.werkbank.mobil</string>
+    <string name="custom_url_scheme">de.werkbank.mobil</string>
+</resources>

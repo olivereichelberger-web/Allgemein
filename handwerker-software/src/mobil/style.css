@@ -1,4 +1,5 @@
 :root { --bg:#f4f5f7; --panel:#fff; --ink:#1d2433; --muted:#6b7385; --line:#e3e6ec; --accent:#e8630a; --side:#1f2a37; --ok:#1f8a4c; --bad:#c53030; }
+[hidden] { display: none !important; }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.4 -apple-system, "Segoe UI", Roboto, sans-serif; }
 body { padding-bottom: calc(70px + env(safe-area-inset-bottom)); }
@@ -36,3 +37,11 @@ textarea { min-height: 70px; resize: vertical; }
 .err { color: var(--bad); margin-top: 10px; }
 .list .item > :last-child { flex-shrink: 0; }
 .list .item .badge { align-self: flex-start; }
+.status { position: sticky; top: calc(54px + env(safe-area-inset-top)); z-index: 4; display: flex; align-items: center; gap: 8px; padding: 8px 16px; font-size: 13px; background: #eef0f4; color: #4a5368; cursor: pointer; border-bottom: 1px solid var(--line); }
+.status .dot { width: 9px; height: 9px; border-radius: 50%; background: #9aa3b2; flex-shrink: 0; }
+.status .jetzt { margin-left: auto; color: var(--accent); font-weight: 600; white-space: nowrap; }
+.status.ok { background: #e3f4ea; color: var(--ok); } .status.ok .dot { background: var(--ok); }
+.status.warten { background: #fdf3df; color: #8a5a10; } .status.warten .dot { background: #d69210; }
+.status.laeuft .dot { background: var(--accent); animation: puls 1s infinite alternate; }
+@keyframes puls { from { opacity: 1; } to { opacity: .3; } }
+.badge.warn { background: #fdf3df; color: #8a5a10; }

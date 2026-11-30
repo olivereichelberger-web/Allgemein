@@ -273,7 +273,9 @@ ipcMain.handle('mobil:status', async (_e, { aktiv, port }) => {
   }
   const urls = mobil.running ? lanAdressen().map(ip => `http://${ip}:${port}`) : [];
   const qr = urls[0] ? await QRCode.toDataURL(urls[0], { margin: 1, width: 220 }) : '';
-  return { laeuft: mobil.running, urls, qr, fehler };
+  const apk = mobil.running && mobil.apkVorhanden();
+  const qrApk = apk && urls[0] ? await QRCode.toDataURL(urls[0] + '/werkbank.apk', { margin: 1, width: 220 }) : '';
+  return { laeuft: mobil.running, urls, qr, qrApk, apk, adressen: lanAdressen(), port, fehler };
 });
 
 /* ---------- Start ---------- */
@@ -289,7 +291,9 @@ app.whenReady().then(() => {
     staticDir: path.join(__dirname, 'src', 'mobil'),
     tokens: config.mobilTokens,
     saveTokens: () => writeConfig(config),
-    notify: data => sendToRenderer('db:extern', data)
+    notify: data => sendToRenderer('db:extern', data),
+    // Android-App zum Herunterladen im Firmen-WLAN (liegt im Installer unter resources/apk)
+    apkPath: app.isPackaged ? path.join(process.resourcesPath, 'apk', 'werkbank.apk') : path.join(__dirname, 'apk', 'werkbank.apk')
   });
   createWindow();
 });

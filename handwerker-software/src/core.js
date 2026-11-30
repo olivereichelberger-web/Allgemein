@@ -74,7 +74,7 @@
      Jeder Datensatz trägt _ts (Zeitpunkt der letzten Änderung). Der neuere gewinnt.
      Gelöschte Datensätze stehen mit Zeitpunkt in "geloescht". Zähler der Nummernkreise
      laufen nie rückwärts, damit keine Rechnungsnummer doppelt entsteht. */
-  const SAMMLUNGEN = ['kunden', 'projekte', 'artikel', 'belege', 'zeiten', 'termine', 'stempel', 'fotos'];
+  const SAMMLUNGEN = ['kunden', 'projekte', 'artikel', 'belege', 'zeiten', 'termine', 'stempel', 'fotos', 'mobilSync'];
   function mergeDb(a, b) {
     if (!a) return b;
     if (!b) return a;

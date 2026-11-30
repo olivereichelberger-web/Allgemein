@@ -12,12 +12,16 @@ const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).
 const addDays = (iso, d) => { const x = new Date(iso + 'T12:00:00Z'); x.setUTCDate(x.getUTCDate() + d); return x.toISOString().slice(0, 10); };
 const hhmm = d => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 
-function createMobilServer({ store, staticDir, tokens, saveTokens, notify }) {
+function createMobilServer({ store, staticDir, tokens, saveTokens, notify, apkPath }) {
   let server = null;
   const fails = new Map();
 
+  // Die Android-App läuft nicht auf diesem Server. Anmeldung über Token im Header, keine Cookies.
+  const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type, Authorization', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS' };
+  const apkVorhanden = () => !!apkPath && fs.existsSync(apkPath);
+
   const json = (res, code, obj) => {
-    res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...CORS });
     res.end(JSON.stringify(obj));
   };
 
@@ -86,6 +90,10 @@ function createMobilServer({ store, staticDir, tokens, saveTokens, notify }) {
   async function api(req, res, route) {
     if (!aktiv()) return json(res, 503, { fehler: 'Die mobile App ist in Werkbank ausgeschaltet.' });
 
+    if (route === 'ping' && req.method === 'GET') {
+      return json(res, 200, { werkbank: true, firma: settings().firma || 'Werkbank', apk: apkVorhanden() });
+    }
+
     if (route === 'mitarbeiter' && req.method === 'GET') {
       const s = settings();
       return json(res, 200, { firma: s.firma || 'Werkbank', mitarbeiter: (s.mitarbeiter || []).filter(n => s.mobil?.pins?.[n]) });
@@ -119,6 +127,35 @@ function createMobilServer({ store, staticDir, tokens, saveTokens, notify }) {
       delete tokens[(req.headers.authorization || '').replace(/^Bearer /, '')];
       saveTokens();
       return json(res, 200, { ok: true });
+    }
+
+    /* Offline gesammelte Einträge der App. Jeder Eintrag hat eine feste Kennung (op.id).
+       Bereits verarbeitete Kennungen stehen in db.mobilSync, so kommt nichts doppelt an,
+       auch wenn die Verbindung beim Senden abreißt und die App erneut sendet. */
+    if (route === 'sync' && req.method === 'POST') {
+      const { ops = [] } = await readBody(req);
+      const verarbeitet = [];
+      const fehler = [];
+      write(db => {
+        db.mobilSync = db.mobilSync || [];
+        const erledigt = new Set(db.mobilSync.map(x => x.id));
+        for (const op of ops.slice(0, 200)) {
+          if (!op || typeof op.id !== 'string' || !/^[\w-]{6,64}$/.test(op.id)) continue;
+          if (erledigt.has(op.id)) { verarbeitet.push(op.id); continue; }
+          try {
+            wendeAn(db, name, op);
+            db.mobilSync.push({ id: op.id, typ: op.typ, mitarbeiter: name, _ts: Date.now() });
+            erledigt.add(op.id);
+            verarbeitet.push(op.id);
+          } catch (e) {
+            fehler.push({ id: op.id, fehler: e.message });
+          }
+        }
+        // Liste der verarbeiteten Kennungen begrenzen (180 Tage)
+        const grenze = Date.now() - 180 * 864e5;
+        db.mobilSync = db.mobilSync.filter(x => x._ts > grenze);
+      });
+      return json(res, 200, { verarbeitet, fehler, daten: datenFuer(name) });
     }
 
     if (route === 'zeit' && req.method === 'POST') {
@@ -198,9 +235,67 @@ function createMobilServer({ store, staticDir, tokens, saveTokens, notify }) {
     return json(res, 404, { fehler: 'Unbekannte Anfrage' });
   }
 
+  function wendeAn(db, name, op) {
+    const text = (v, n) => String(v ?? '').slice(0, n);
+    const datumOk = d => /^\d{4}-\d{2}-\d{2}$/.test(d || '');
+    const zeitOk = t => /^\d{2}:\d{2}$/.test(t || '');
+    const tomb = id => { db.geloescht = db.geloescht || {}; db.geloescht[id] = Date.now(); };
+    switch (op.typ) {
+      case 'stempelStart': {
+        for (const s of (db.stempel || []).filter(x => x.mitarbeiter === name)) tomb(s.id);
+        db.stempel = (db.stempel || []).filter(x => x.mitarbeiter !== name);
+        db.stempel.push({ id: op.id, mitarbeiter: name, projektId: text(op.projektId, 40), start: new Date(op.start).toISOString(), _ts: Date.now() });
+        return;
+      }
+      case 'zeit':
+      case 'stempelStop': {
+        if (!datumOk(op.datum) || !zeitOk(op.von) || !zeitOk(op.bis)) throw new Error('Datum oder Uhrzeit ungültig');
+        const stunden = stundenAus(op.von, op.bis, op.pause);
+        if (op.typ === 'stempelStop') {
+          for (const s of (db.stempel || []).filter(x => x.mitarbeiter === name)) tomb(s.id);
+          db.stempel = (db.stempel || []).filter(x => x.mitarbeiter !== name);
+        }
+        if (stunden > 0 && !db.zeiten.some(z => z.id === op.id)) {
+          db.zeiten.push({ id: op.id, datum: op.datum, mitarbeiter: name, projektId: text(op.projektId, 40), von: op.von, bis: op.bis, pause: Number(op.pause) || 0, stunden, taetigkeit: text(op.taetigkeit, 500), quelle: 'mobil', _ts: Date.now() });
+        }
+        return;
+      }
+      case 'notiz': {
+        const p = db.projekte.find(x => x.id === op.projektId);
+        if (!p) throw new Error('Projekt nicht gefunden');
+        const d = (datumOk(op.datum) ? op.datum : today()).split('-').reverse().join('.');
+        p.notizen = `${p.notizen ? p.notizen + '\n' : ''}[${d} ${name}] ${text(op.text, 2000).trim()}`;
+        p._ts = Date.now();
+        return;
+      }
+      case 'foto': {
+        const m = /^data:image\/(jpeg|png);base64,(.+)$/.exec(op.bild || '');
+        if (!m || !op.projektId) throw new Error('Kein gültiges Bild');
+        const datei = `${op.id}.${m[1] === 'png' ? 'png' : 'jpg'}`;
+        const dir = path.join(store.fotoDir, String(op.projektId).replace(/[^a-z0-9]/gi, ''));
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, datei), Buffer.from(m[2], 'base64'));
+        db.fotos = db.fotos || [];
+        if (!db.fotos.some(f => f.id === op.id)) {
+          db.fotos.push({ id: op.id, projektId: op.projektId, datei, mitarbeiter: name, datum: datumOk(op.datum) ? op.datum : today(), notiz: text(op.notiz, 500), _ts: Date.now() });
+        }
+        return;
+      }
+      default:
+        throw new Error('Unbekannter Eintrag');
+    }
+  }
+
   function handler(req, res) {
     const url = new URL(req.url, 'http://x');
     const p = decodeURIComponent(url.pathname);
+    if (req.method === 'OPTIONS') { res.writeHead(204, CORS); res.end(); return; }
+    if (p === '/werkbank.apk') {
+      if (!apkVorhanden()) { res.writeHead(404); res.end('Keine Android-App vorhanden'); return; }
+      res.writeHead(200, { 'Content-Type': 'application/vnd.android.package-archive', 'Content-Disposition': 'attachment; filename="Werkbank.apk"', 'Content-Length': fs.statSync(apkPath).size });
+      fs.createReadStream(apkPath).pipe(res);
+      return;
+    }
     if (p.startsWith('/api/')) {
       api(req, res, p.slice(5)).catch(e => json(res, 500, { fehler: e.message }));
       return;
@@ -237,6 +332,7 @@ function createMobilServer({ store, staticDir, tokens, saveTokens, notify }) {
       });
     },
     get running() { return !!server; },
+    apkVorhanden,
     get boundPort() { return server ? server.address().port : null; }
   };
 }

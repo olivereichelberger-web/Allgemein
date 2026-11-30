@@ -34,6 +34,11 @@ Mehrplatzbetrieb
 - Dateisperre und Zusammenführung je Datensatz, keine doppelten Rechnungsnummern
 
 Mobile App für die Baustelle
+- Android-App, die immer offline arbeitet, auch im Keller ohne Netz
+- Alle Einträge landen zuerst auf dem Handy und gleichen sich automatisch ab, sobald das Handy im Firmen-WLAN ist
+- Jeder Eintrag kommt genau einmal im Büro an, auch wenn die Verbindung beim Abgleich abreißt
+- Der Büro-PC bietet die Android-App im WLAN zum Download an (QR-Code in den Einstellungen)
+- Für iPhones läuft dieselbe App im Browser, offline nur solange die Seite geöffnet bleibt
 - Läuft im Browser auf jedem Handy im Firmen-WLAN, keine Installation aus dem App Store
 - Anmeldung mit Name und PIN
 - Stempeluhr, Zeit nachtragen, eigene Termine, Stundenübersicht
@@ -76,10 +81,11 @@ npm run build:win    # Installer und portable EXE in dist/
 
 ## Automatische Prüfung
 
-Bei jeder Änderung führt GitHub drei Schritte aus:
+Bei jeder Änderung führt GitHub vier Schritte aus:
 1. Automatische Tests (`npm test`)
 2. Prüfung von sechs Beispielrechnungen mit dem offiziellen KoSIT-Validator und der aktuellen XRechnung-Konfiguration. Die Prüfberichte liegen danach unter "Artifacts" als "KoSIT-Pruefberichte".
-3. Windows-Build, nur wenn beide Prüfungen bestanden sind
+3. Android-App (APK), signiert mit dem festen Schlüssel aus `android/app/werkbank.keystore`, damit Updates die alte App ersetzen
+4. Windows-Build mit eingebetteter Android-App, nur wenn alles bestanden ist
 
 ## Technik
 

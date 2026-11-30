@@ -1485,14 +1485,17 @@ async function mobilStatusAnzeigen() {
   if (st.fehler) { el.innerHTML = `<span style="color:var(--bad)">${esc(st.fehler)}</span>`; return; }
   if (!st.laeuft) { el.textContent = 'Die mobile App ist ausgeschaltet.'; return; }
   const ohnePin = db.settings.mitarbeiter.filter(m => !mo.pins[m]);
+  const adresse = st.adressen[0] ? `${st.adressen[0]}${st.port === 8765 ? '' : ':' + st.port}` : '';
   el.innerHTML = `
-    <div style="display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap">
-      ${st.qr ? `<img src="${st.qr}" alt="QR-Code" style="width:150px;height:150px;border:1px solid var(--line);border-radius:6px">` : ''}
-      <div style="color:var(--ink)">
-        <b>Läuft.</b> Handy mit dem Firmen-WLAN verbinden, QR-Code scannen oder Adresse eingeben:<br>
-        ${st.urls.map(u => `<code style="font-size:14px">${esc(u)}</code>`).join('<br>') || 'Keine Netzwerkverbindung gefunden.'}
-        <br><span class="muted">Tipp: Im Browser "Zum Startbildschirm hinzufügen" wählen. Beim ersten Start fragt die Windows-Firewall nach, bitte für private Netzwerke zulassen.</span>
-        ${ohnePin.length ? `<br><span style="color:var(--warn)">Ohne PIN und deshalb ohne Zugang: ${ohnePin.map(esc).join(', ')}</span>` : ''}
+    <div style="color:var(--ink)"><b>Läuft.</b> Die Handys gleichen ab, sobald sie im Firmen-WLAN sind. Werkbank muss dafür auf diesem PC geöffnet sein.</div>
+    <div style="display:flex;gap:20px;align-items:flex-start;flex-wrap:wrap;margin-top:12px">
+      ${st.qrApk ? `<div style="text-align:center"><img src="${st.qrApk}" alt="QR-Code Android-App" style="width:150px;height:150px;border:1px solid var(--line);border-radius:6px"><div style="font-size:12px">Android-App installieren</div></div>` : st.qr ? `<div style="text-align:center"><img src="${st.qr}" alt="QR-Code mobile App" style="width:150px;height:150px;border:1px solid var(--line);border-radius:6px"><div style="font-size:12px">Im Browser öffnen</div></div>` : ''}
+      <div style="color:var(--ink);flex:1;min-width:220px">
+        ${st.apk ? `<p style="margin-top:0"><b>Android-App:</b> QR-Code mit der Handykamera scannen und die App installieren. Android fragt einmal nach der Erlaubnis für unbekannte Apps.</p>` : ''}
+        <p style="margin-top:0"><b>Adresse für die App:</b><br><code style="font-size:18px">${esc(adresse || 'keine Netzwerkverbindung')}</code></p>
+        <p class="muted" style="font-size:12px">Diese Adresse tippst du beim ersten Start der App ein. Gib dem PC im Router eine feste IP-Adresse, sonst ändert sie sich nach einem Neustart des Routers.</p>
+        <p class="muted" style="font-size:12px">iPhone und andere Handys: im Browser ${st.urls.map(u => `<code>${esc(u)}</code>`).join(' oder ')} öffnen.Beim ersten Start fragt die Windows-Firewall nach, bitte für private Netzwerke zulassen.</p>
+        ${ohnePin.length ? `<p style="color:var(--warn)">Ohne PIN und deshalb ohne Zugang: ${ohnePin.map(esc).join(', ')}</p>` : ''}
       </div>
     </div>`;
 }

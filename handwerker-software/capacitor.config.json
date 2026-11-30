@@ -1,0 +1,16 @@
+{
+  "appId": "de.werkbank.mobil",
+  "appName": "Werkbank",
+  "webDir": "src/mobil",
+  "android": {
+    "allowMixedContent": true
+  },
+  "server": {
+    "androidScheme": "https"
+  },
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    }
+  }
+}
