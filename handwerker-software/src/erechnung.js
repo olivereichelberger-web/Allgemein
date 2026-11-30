@@ -116,6 +116,7 @@
       </ram:ApplicableTradeTax>`;
     }).join('');
 
+    // BR-CO-26: ohne USt-IdNr. braucht der Verkäufer eine Kennung (BT-29) oder Registernummer (BT-30)
     const steuerReg = [
       s.ustid ? `<ram:SpecifiedTaxRegistration><ram:ID schemeID="VA">${x(s.ustid.replace(/\s/g, ''))}</ram:ID></ram:SpecifiedTaxRegistration>` : '',
       s.steuernummer ? `<ram:SpecifiedTaxRegistration><ram:ID schemeID="FC">${x(s.steuernummer)}</ram:ID></ram:SpecifiedTaxRegistration>` : ''
@@ -145,8 +146,10 @@
   <rsm:SupplyChainTradeTransaction>${lines}
     <ram:ApplicableHeaderTradeAgreement>
       <ram:BuyerReference>${x(k.leitwegId || k.nummer || b.nummer)}</ram:BuyerReference>
-      <ram:SellerTradeParty>
-        <ram:Name>${x(s.firma)}</ram:Name>
+      <ram:SellerTradeParty>${!s.ustid ? `
+        <ram:ID>${x(s.handelsregister || s.steuernummer)}</ram:ID>` : ''}
+        <ram:Name>${x(s.firma)}</ram:Name>${s.handelsregister ? `
+        <ram:SpecifiedLegalOrganization><ram:ID>${x(s.handelsregister)}</ram:ID></ram:SpecifiedLegalOrganization>` : ''}
         <ram:DefinedTradeContact>
           <ram:PersonName>${x(s.inhaber)}</ram:PersonName>
           <ram:TelephoneUniversalCommunication><ram:CompleteNumber>${x(s.telefon)}</ram:CompleteNumber></ram:TelephoneUniversalCommunication>

@@ -1369,7 +1369,7 @@ function renderEinstellungen() {
       <div class="card"><h3>Firma</h3><div class="form" id="set-firma">
         ${f('firma', 'Firmenname', 6)}${f('inhaber', 'Inhaber / Ansprechpartner', 6)}
         ${f('strasse', 'Straße und Hausnummer', 6)}${f('plz', 'PLZ', 2)}${f('ort', 'Ort', 4)}
-        ${f('telefon', 'Telefon', 3)}${f('email', 'E-Mail', 3)}${f('web', 'Webseite', 6)}
+        ${f('telefon', 'Telefon', 3)}${f('email', 'E-Mail', 3)}${f('web', 'Webseite', 3)}${f('handelsregister', 'Handelsregister (falls vorhanden)', 3)}
       </div></div>
       <div class="card"><h3>Steuer und Bank</h3><div class="form" id="set-bank">
         ${f('steuernummer', 'Steuernummer', 3)}${f('ustid', 'USt-IdNr.', 3)}

@@ -66,6 +66,12 @@ test('Kleinunternehmer: Kategorie E mit Befreiungsgrund', () => {
   assert.doesNotMatch(xml, /<ram:CategoryCode>S</);
   assert.equal(werte(xml, 'TaxTotalAmount')[0], '0.00');
   pruefeSummen(xml);
+  // BR-CO-26: auch ohne USt-IdNr. eine Kennung des Verkäufers
+  const ohneUstId = erzeugeCII(b, { settings: { ...settings, ustid: '' }, kunde });
+  wohlgeformt(ohneUstId);
+  assert.match(ohneUstId, /<ram:SellerTradeParty>\s*<ram:ID>143\/123\/45678<\/ram:ID>/);
+  const mitHR = erzeugeCII(b, { settings: { ...settings, ustid: '', handelsregister: 'HRB 12345 AG München' }, kunde });
+  assert.match(mitHR, /<ram:SpecifiedLegalOrganization><ram:ID>HRB 12345 AG München<\/ram:ID>/);
 });
 
 test('Storno als Gutschrift 381 mit positiven Beträgen und Bezug', () => {
