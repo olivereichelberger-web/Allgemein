@@ -74,6 +74,13 @@ npm start            # App direkt starten
 npm run build:win    # Installer und portable EXE in dist/
 ```
 
+## Automatische Prüfung
+
+Bei jeder Änderung führt GitHub drei Schritte aus:
+1. Automatische Tests (`npm test`)
+2. Prüfung von sechs Beispielrechnungen mit dem offiziellen KoSIT-Validator und der aktuellen XRechnung-Konfiguration. Die Prüfberichte liegen danach unter "Artifacts" als "KoSIT-Pruefberichte".
+3. Windows-Build, nur wenn beide Prüfungen bestanden sind
+
 ## Technik
 
 Electron 33, HTML, CSS und JavaScript. Abhängigkeiten: pdf-lib (ZUGFeRD) und qrcode (QR-Code für die mobile App).

@@ -24,8 +24,61 @@ jobs:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
       - run: npm test
 
+  kosit:
+    name: E-Rechnung (KoSIT-Validator)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Beispielrechnungen erzeugen
+        run: node handwerker-software/test/kosit-beispiele.js kosit/rechnungen
+      - name: Validator und XRechnung-Konfiguration laden
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p kosit/validator kosit/config
+          gh release download --repo itplr-kosit/validator --pattern '*.zip' --pattern '*.jar' --dir kosit/validator
+          gh release download --repo itplr-kosit/validator-configuration-xrechnung --pattern '*.zip' --dir kosit/config
+          ls -l kosit/validator kosit/config
+          (cd kosit/validator && for z in *.zip; do [ -f "$z" ] && unzip -q -o "$z"; done; true)
+          (cd kosit/config && for z in *.zip; do unzip -q -o "$z"; done)
+      - name: Rechnungen prüfen
+        run: |
+          JAR=$(find kosit/validator -name '*standalone*.jar' | head -1)
+          SCEN=$(find kosit/config -name scenarios.xml | head -1)
+          echo "Validator: $JAR"
+          echo "Szenarien: $SCEN"
+          mkdir -p kosit/berichte
+          set +e
+          java -jar "$JAR" -s "$SCEN" -r "$(dirname "$SCEN")" -o kosit/berichte -h kosit/rechnungen/*.xml
+          set -e
+          fehler=0
+          for f in kosit/rechnungen/*.xml; do
+            name=$(basename "$f" .xml)
+            bericht="kosit/berichte/${name}-report.xml"
+            if [ -f "$bericht" ] && grep -q '<rep:accept' "$bericht"; then
+              echo "AKZEPTIERT  $name"
+            else
+              echo "ABGELEHNT   $name"
+              [ -f "$bericht" ] && grep -o '<rep:message[^>]*level="error"[^>]*>[^<]*' "$bericht" | sed 's/<rep:message[^>]*code="\([^"]*\)"[^>]*>/  \1: /' || echo "  kein Bericht erzeugt"
+              fehler=1
+            fi
+          done
+          exit $fehler
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: KoSIT-Pruefberichte
+          path: kosit/berichte
+
   build:
-    needs: test
+    needs: [test, kosit]
     runs-on: windows-latest
     defaults:
       run:
