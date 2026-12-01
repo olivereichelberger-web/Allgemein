@@ -1816,7 +1816,7 @@ function renderEinstellungen() {
         ${fieldHtml({ key: 'zahlungsziel', label: 'Zahlungsziel (Tage)', type: 'number', span: 2 }, s.zahlungsziel)}
         ${fieldHtml({ key: 'angebotGueltig', label: 'Angebot gültig (Tage)', type: 'number', span: 2 }, s.angebotGueltig)}
         ${fieldHtml({ key: 'stundensatz', label: 'Stundensatz für Zeitabrechnung (netto)', type: 'number', span: 3 }, s.stundensatz)}
-        ${fieldHtml({ key: 'eRechnungFormat', label: 'Format der E-Rechnung', type: 'select', span: 3, options: [{ value: 'zugferd', label: 'ZUGFeRD-PDF (PDF mit Rechnungsdaten)' }, { value: 'xrechnung', label: 'XRechnung (nur XML-Datei)' }] }, s.eRechnungFormat)}
+        ${fieldHtml({ key: 'eRechnungFormat', label: 'Format der E-Rechnung', type: 'select', span: 3, options: [{ value: 'zugferd', label: 'ZUGFeRD-PDF' }, { value: 'xrechnung', label: 'XRechnung (XML)' }] }, s.eRechnungFormat)}
         <div class="f-6 muted" style="font-size:12px">ZUGFeRD passt für Geschäftskunden: Sie lesen das PDF wie gewohnt, ihre Buchhaltung liest die Daten. Kunden mit Leitweg-ID (Behörden) bekommen immer eine XRechnung.</div>
       </div></div>
       <div class="card"><h3>Logo</h3>
