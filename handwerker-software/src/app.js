@@ -70,6 +70,7 @@ const DEFAULT_DB = () => ({
     zahlungsziel: 14,
     angebotGueltig: 30,
     stundensatz: 58,
+    eRechnungFormat: 'zugferd',
     mitarbeiter: ['Inhaber'],
     nummern: {
       kunde: { prefix: 'K', next: 1001, stellen: 4 },
@@ -1014,7 +1015,7 @@ function openBeleg(id, preset) {
   const stufe = naechsteMahnstufe(b);
   if (!isA && b.status === 'Offen' && stufe) footLeft.push(`<button data-a="mahnen">${MAHNSTUFEN[stufe]} erstellen</button>`);
   if (!isA && (b.mahnungen || []).length) footLeft.push('<button data-a="mahnverlauf">Mahnverlauf</button>');
-  if (!isA && b.nummer && b.status !== 'Entwurf') footLeft.push('<button data-a="xrechnung">XRechnung</button><button data-a="zugferd">ZUGFeRD-PDF</button>');
+  if (!isA && b.nummer && b.status !== 'Entwurf') footLeft.push(`<button data-a="erechnung">${E_RECHNUNG_NAME[eRechnungFormat(kundeById(b.kundeId))]}</button>`);
   if (!isA && ['Offen', 'Bezahlt'].includes(b.status)) footLeft.push('<button class="danger" data-a="storno">Stornieren</button>');
 
   const statusSel = isA
@@ -1223,13 +1224,14 @@ function openBeleg(id, preset) {
     if (fehlt.length) { alert('Für die E-Rechnung fehlen noch Angaben:\n\n' + fehlt.map(x => '• ' + x).join('\n')); return false; }
     return true;
   };
-  on('xrechnung', async () => {
+  on('erechnung', async () => {
     if (!ePruefen()) return;
-    const p = await window.api.saveXRechnung(erzeugeCII(b, eCtx(), 'xrechnung'), pdfName(b).replace(/\.pdf$/, '_XRechnung.xml'));
-    if (p) toast('XRechnung gespeichert');
-  });
-  on('zugferd', async () => {
-    if (!ePruefen()) return;
+    const format = eRechnungFormat(kundeById(b.kundeId));
+    if (format === 'xrechnung') {
+      const p = await window.api.saveXRechnung(erzeugeCII(b, eCtx(), 'xrechnung'), pdfName(b).replace(/\.pdf$/, '_XRechnung.xml'));
+      if (p) toast('XRechnung gespeichert');
+      return;
+    }
     const p = await window.api.saveZugferd({
       html: belegHtml(b, 'pdf'), xml: erzeugeCII(b, eCtx(), 'zugferd'),
       fileName: pdfName(b).replace(/\.pdf$/, '_ZUGFeRD.pdf'),
@@ -1264,6 +1266,13 @@ function openBeleg(id, preset) {
   const ss = $('[data-a="status"]', el);
   if (ss) ss.addEventListener('change', () => { b.status = ss.value; if (b.nummer) { upsert('belege', b); toast('Status geändert'); } });
 }
+
+/* E-Rechnung: Format aus den Einstellungen. Behörden (Kunde mit Leitweg-ID) bekommen immer XRechnung. */
+function eRechnungFormat(kunde) {
+  if (kunde && String(kunde.leitwegId || '').trim()) return 'xrechnung';
+  return db.settings.eRechnungFormat === 'xrechnung' ? 'xrechnung' : 'zugferd';
+}
+const E_RECHNUNG_NAME = { xrechnung: 'XRechnung', zugferd: 'ZUGFeRD-PDF' };
 
 function pdfName(b) {
   const k = kundeById(b.kundeId);
@@ -1807,6 +1816,8 @@ function renderEinstellungen() {
         ${fieldHtml({ key: 'zahlungsziel', label: 'Zahlungsziel (Tage)', type: 'number', span: 2 }, s.zahlungsziel)}
         ${fieldHtml({ key: 'angebotGueltig', label: 'Angebot gültig (Tage)', type: 'number', span: 2 }, s.angebotGueltig)}
         ${fieldHtml({ key: 'stundensatz', label: 'Stundensatz für Zeitabrechnung (netto)', type: 'number', span: 3 }, s.stundensatz)}
+        ${fieldHtml({ key: 'eRechnungFormat', label: 'Format der E-Rechnung', type: 'select', span: 3, options: [{ value: 'zugferd', label: 'ZUGFeRD-PDF (PDF mit Rechnungsdaten)' }, { value: 'xrechnung', label: 'XRechnung (nur XML-Datei)' }] }, s.eRechnungFormat)}
+        <div class="f-6 muted" style="font-size:12px">ZUGFeRD passt für Geschäftskunden: Sie lesen das PDF wie gewohnt, ihre Buchhaltung liest die Daten. Kunden mit Leitweg-ID (Behörden) bekommen immer eine XRechnung.</div>
       </div></div>
       <div class="card"><h3>Logo</h3>
         ${s.logo ? `<img class="logo-prev" src="${s.logo}">` : '<div class="muted" style="margin-bottom:8px">Kein Logo hinterlegt.</div>'}
