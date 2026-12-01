@@ -1495,24 +1495,9 @@ async function datanormDialog() {
       const neu = datanormZuArtikel(artikel, { ...o, rabattGruppen });
       if (!neu.length) { alert('Der Filter passt auf keinen Artikel.'); return false; }
       if (neu.length > 20000 && !confirm(`${neu.length} Artikel sind sehr viele. Werkbank wird damit langsamer. Mit einem Filter importierst du nur die Warengruppen, die du brauchst. Trotzdem alle importieren?`)) return false;
-      const index = new Map(db.artikel.map(a => [a.nummer, a]));
-      let angelegt = 0, aktualisiert = 0;
-      const jetzt = Date.now();
-      for (const a of neu) {
-        const alt = index.get(a.nummer);
-        if (alt) {
-          if (!o.ersetzen) continue;
-          Object.assign(alt, { bezeichnung: a.bezeichnung, einheit: a.einheit, ek: a.ek, preis: a.preis, warengruppe: a.warengruppe, rabattgruppe: a.rabattgruppe, preisart: a.preisart, quelle: 'Datanorm', _ts: jetzt });
-          aktualisiert++;
-        } else {
-          const n = { id: uid(), ...a, _ts: jetzt };
-          db.artikel.push(n);
-          index.set(n.nummer, n);
-          angelegt++;
-        }
-      }
+      const z = datanormZusammenfuehren(db.artikel, neu, { ersetzen: o.ersetzen, neueId: uid });
       persist();
-      alert(`Import fertig: ${angelegt} Artikel angelegt, ${aktualisiert} aktualisiert.`);
+      alert(`Import fertig: ${z.angelegt} Artikel angelegt, ${z.aktualisiert} aktualisiert.` + (z.nettoBehalten ? `\n${z.nettoBehalten} Artikel behalten deinen Nettopreis, der Katalog hat nur den Listenpreis ergänzt.` : ''));
     }
   });
   $('[data-save]', m.el).textContent = 'Importieren';
@@ -1523,6 +1508,7 @@ async function datanormDialog() {
       <b>${artikel.length} Artikel gefunden.</b> Zeichensatz ${esc(kodierung)}${preisAenderungen ? `, ${preisAenderungen} Preisänderungen eingerechnet` : ''}.<br>
       ${netto ? `<b>${netto}</b> mit <b>Nettopreis</b>: Das ist dein Einkaufspreis beim Großhändler, der Rabatt steckt schon drin. Werkbank rechnet nur deinen Aufschlag drauf.<br>` : ''}
       ${liste ? `<b>${liste}</b> mit <b>Listenpreis</b>: Werkbank zieht den Rabatt der Rabattgruppe ab und rechnet dann deinen Aufschlag drauf.` : ''}
+      ${liste ? '<br>Artikel, für die du schon einen Nettopreis eingelesen hast, behalten ihn.' : ''}
     </div>
     ${liste ? `<div class="section-title" style="margin-top:0">Dein Rabatt je Rabattgruppe (aus deinen Konditionen beim Großhändler)</div>
       <div class="table-wrap" style="max-height:220px;overflow:auto"><table><thead><tr><th>Rabattgruppe</th><th class="num">Artikel</th><th style="width:140px">Rabatt %</th></tr></thead><tbody>

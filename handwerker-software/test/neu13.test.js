@@ -117,3 +117,27 @@ test('Datanorm: Nettopreis ohne Rabatt, Listenpreis mit Rabatt je Gruppe', () =>
     ['L3', 9, 10.8]        // Gruppe R99 ohne Angabe: allgemeiner Rabatt 10 %
   ]);
 });
+
+test('Datanorm: beide Dateien einlesen, Nettopreis hat immer Vorrang', () => {
+  const { datanormZusammenfuehren } = require('../src/datanorm.js');
+  const nettoDatei = parseDatanorm('A;N;100;00;Eckventil;;2;0;ST;000001250;R12;SAN;;').artikel;
+  const listenDatei = parseDatanorm(['A;N;100;00;Eckventil 1/2 Zoll;verchromt;1;0;ST;000002100;R12;SAN;;', 'A;N;200;00;Siphon;;1;0;ST;000001500;R12;SAN;;'].join('\n')).artikel;
+  const opt = { rabattGruppen: { R12: 40 }, aufschlag: 20, praefix: 'GC' };
+
+  // Reihenfolge 1: erst Nettopreise, dann Katalog
+  const a = [];
+  datanormZusammenfuehren(a, datanormZuArtikel(nettoDatei, opt));
+  const z = datanormZusammenfuehren(a, datanormZuArtikel(listenDatei, opt));
+  assert.deepEqual(z, { angelegt: 1, aktualisiert: 0, nettoBehalten: 1 });
+  const ev = a.find(x => x.nummer === 'GC-100');
+  assert.deepEqual([ev.ek, ev.preis, ev.preisart, ev.listenpreis, ev.bezeichnung], [12.5, 15, 'netto', 21, 'Eckventil 1/2 Zoll verchromt']);
+  assert.deepEqual(a.find(x => x.nummer === 'GC-200').ek, 9, 'Siphon nur im Katalog: Listenpreis minus 40 %');
+
+  // Reihenfolge 2: erst Katalog, dann Nettopreise
+  const b = [];
+  datanormZusammenfuehren(b, datanormZuArtikel(listenDatei, opt));
+  assert.equal(b.find(x => x.nummer === 'GC-100').ek, 12.6);
+  datanormZusammenfuehren(b, datanormZuArtikel(nettoDatei, opt));
+  const ev2 = b.find(x => x.nummer === 'GC-100');
+  assert.deepEqual([ev2.ek, ev2.preis, ev2.preisart, ev2.listenpreis], [12.5, 15, 'netto', 21]);
+});

@@ -115,11 +115,42 @@
           mwst: Number(mwst),
           quelle: 'Datanorm',
           preisart: a.preisart,
+          listenpreis: a.preisart === 'netto' ? undefined : a.listenpreis,
           rabattgruppe: a.rabattgruppe,
           warengruppe: a.warengruppe
         };
       });
   }
 
-  return { parseDatanorm, datanormZuArtikel, dekodiereDatanorm: dekodieren };
+  /* Neue Artikel in den Bestand übernehmen.
+     Ein Nettopreis (dein Preis beim Großhändler) hat immer Vorrang vor einem Listenpreis:
+     Liest du erst die Nettopreise und danach den Katalog mit Listenpreisen ein,
+     bleiben die Nettopreise stehen. Der Katalog ergänzt nur Bezeichnung und Listenpreis. */
+  function datanormZusammenfuehren(bestand, neu, { ersetzen = true, neueId = () => Math.random().toString(36).slice(2), jetzt = Date.now() } = {}) {
+    const index = new Map(bestand.map(a => [a.nummer, a]));
+    const z = { angelegt: 0, aktualisiert: 0, nettoBehalten: 0 };
+    for (const a of neu) {
+      const alt = index.get(a.nummer);
+      if (!alt) {
+        const n = { id: neueId(), ...a, _ts: jetzt };
+        if (n.listenpreis === undefined) delete n.listenpreis;
+        bestand.push(n);
+        index.set(n.nummer, n);
+        z.angelegt++;
+        continue;
+      }
+      if (!ersetzen) continue;
+      Object.assign(alt, { bezeichnung: a.bezeichnung, einheit: a.einheit, warengruppe: a.warengruppe, rabattgruppe: a.rabattgruppe, quelle: 'Datanorm', _ts: jetzt });
+      if (a.listenpreis !== undefined) alt.listenpreis = a.listenpreis;
+      if (alt.preisart === 'netto' && a.preisart !== 'netto') {
+        z.nettoBehalten++;
+      } else {
+        Object.assign(alt, { ek: a.ek, preis: a.preis, preisart: a.preisart });
+        z.aktualisiert++;
+      }
+    }
+    return z;
+  }
+
+  return { parseDatanorm, datanormZuArtikel, datanormZusammenfuehren, dekodiereDatanorm: dekodieren };
 });
